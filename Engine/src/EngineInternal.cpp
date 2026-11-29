@@ -125,7 +125,7 @@ void EngineInternal::Run()
         _Renderer->RenderFrame(deltaTime);
         _Renderer->EndFrame();
 
-        GFrameSync.CurrentBufferIndex % GFrameSync.ConcurrentAllowedFrameCount;
+        GFrameSync.CurrentBufferIndex = ++GFrameSync.CurrentBufferIndex % GFrameSync.ConcurrentAllowedFrameCount;
     }
 }
 EngineInternal::~EngineInternal()
