@@ -1,0 +1,111 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "ptSceneCommon.glsl"
+
+// =================================================================================================
+// Scene ray generation: one invocation per pixel of the vkCmdTraceRaysKHR grid. Builds a camera ray, traces it
+// against the TLAS, and turns what comes back into a debug colour. Accumulates over frames exactly like the
+// Cornell compute shader, so the jitter gives anti-aliasing for free.
+// =================================================================================================
+
+layout(set = 0, binding = 0, rgba32f) uniform image2D uOutput;
+layout(set = 0, binding = 1) uniform accelerationStructureEXT uScene;
+
+// Same block as ptCornell.comp, plus viewMode where that one has padding0. Must match TracePushConstants.
+layout(push_constant) uniform TraceParams
+{
+    mat4 cameraToWorld; // inverse view: columns 0-2 = camera axes, column 3 = camera position
+    vec2 tanHalfFov;    // half-extent of the image plane at distance 1 (x = horizontal, y = vertical)
+    uint frameIndex;    // never resets: seeds the random numbers
+    uint sampleCount;   // samples already averaged into the image; 0 = overwrite
+    uint maxBounces;    // unused here (no bouncing yet)
+    uint viewMode;      // 1 = mesh IDs, 2 = geometric normals (see VulkanPathTracer::ViewMode)
+    uint padding1;
+    uint padding2;
+} pc;
+
+const uint VIEW_MESH_IDS = 1u;
+const uint VIEW_NORMALS  = 2u;
+
+// Written by whichever hit or miss shader runs for the ray.
+layout(location = 0) rayPayloadEXT HitInfo payload;
+
+uint PCGHash(uint v)
+{
+    uint state = v * 747796405u + 2891336453u;
+    uint word  = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return (word >> 22u) ^ word;
+}
+
+float Random(inout uint rng)
+{
+    rng = PCGHash(rng);
+    return float(rng >> 8) * (1.0 / 16777216.0);
+}
+
+// A stable, distinct-looking colour per ID.
+vec3 IdColor(uint id)
+{
+    uint h = PCGHash(id + 1u);
+    return vec3(h & 255u, (h >> 8) & 255u, (h >> 16) & 255u) / 255.0;
+}
+
+void main()
+{
+    // gl_LaunchIDEXT is this invocation's cell in the width x height grid we passed to vkCmdTraceRaysKHR. The
+    // grid is exactly the image size, so unlike the compute version there's no out-of-bounds edge to skip.
+    ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
+    ivec2 size  = ivec2(gl_LaunchSizeEXT.xy);
+
+    uint rng    = PCGHash(uint(pixel.x) + PCGHash(uint(pixel.y) + PCGHash(pc.frameIndex)));
+    vec2 jitter = vec2(Random(rng), Random(rng));
+    vec2 uv     = (vec2(pixel) + jitter) / vec2(size);
+    vec2 ndc    = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); // +y up: image row 0 is the top of the screen
+
+    vec3 dirCamera = normalize(vec3(ndc * pc.tanHalfFov, -1.0));
+    vec3 origin    = pc.cameraToWorld[3].xyz;
+    vec3 direction = normalize(mat3(pc.cameraToWorld) * dirCamera);
+
+    // traceRayEXT(scene, rayFlags, cullMask, sbtRecordOffset, sbtRecordStride, missIndex,
+    //             origin, tMin, direction, tMax, payload location)
+    //   gl_RayFlagsOpaqueEXT: treat everything as opaque (skip any-hit shaders); the BLAS geometries are OPAQUE too
+    //   cullMask 0xFF:        ANDed with each instance's 8-bit mask; an instance is only hit if the result is non-zero
+    //   sbtRecordOffset 0, sbtRecordStride 0:
+    //                         hit record = instance SBT offset + sbtRecordOffset + geometryIndex * sbtRecordStride.
+    //                         All zero, so every mesh uses hit record 0 (our one closest-hit shader). A non-zero
+    //                         stride is how you'd give each mesh its own hit shader.
+    //   missIndex 0:          the one miss record
+    //   tMin / tMax:          the ray only counts hits in this distance range
+    // Sentinel: every ray should run exactly one of miss / closest-hit, and both overwrite hitT. If it's still
+    // -2 afterwards, neither ran (e.g. a broken SBT), and we show magenta rather than a plausible-looking colour.
+    payload.hitT = -2.0;
+    traceRayEXT(uScene, gl_RayFlagsOpaqueEXT, 0xFF, 0, 0, 0, origin, 1e-3, direction, 1e4, 0);
+
+    vec3 color;
+    if (payload.hitT == -2.0)
+    {
+        color = vec3(1.0, 0.0, 1.0);
+    }
+    else if (payload.hitT < 0.0)
+    {
+        color = mix(vec3(0.05, 0.05, 0.08), vec3(0.35, 0.45, 0.65), clamp(direction.y * 0.5 + 0.5, 0.0, 1.0)); // sky
+    }
+    else if (pc.viewMode == VIEW_NORMALS)
+    {
+        color = payload.normal * 0.5 + 0.5; // [-1, 1] -> [0, 1]
+    }
+    else
+    {
+        color = IdColor(payload.geometryRecord);
+    }
+
+    vec3 result = color;
+    if (pc.sampleCount > 0u)
+    {
+        vec3 previous = imageLoad(uOutput, pixel).rgb;
+        result        = mix(previous, color, 1.0 / float(pc.sampleCount + 1u));
+    }
+    imageStore(uOutput, pixel, vec4(result, 1.0));
+}

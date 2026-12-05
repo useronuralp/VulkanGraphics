@@ -56,6 +56,7 @@ DeviceRequirements ResolveDeviceRequirementsFor(RendererType InRendererType)
 
             auto& features                                       = requirements.Features;
             features.Core.features.samplerAnisotropy             = VK_TRUE; // material texture sampling (later parts)
+            features.Core.features.shaderInt64                   = VK_TRUE; // uint64_t GPU addresses in hit shaders (GL_EXT_buffer_reference)
             features.Vulkan12.bufferDeviceAddress                = VK_TRUE; // AS inputs, scratch, SBT are all passed as raw GPU addresses
             features.AccelerationStructure.accelerationStructure = VK_TRUE;
             features.RayTracingPipeline.rayTracingPipeline       = VK_TRUE;

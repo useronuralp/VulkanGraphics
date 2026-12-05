@@ -159,6 +159,15 @@
     <ClInclude Include="src\ComputePipeline.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\Renderer\AccelerationStructure.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Renderer\RayTracingContext.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Renderer\RayTracingPipeline.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\Bloom.cpp">
@@ -284,6 +293,12 @@
     <ClCompile Include="src\ComputePipeline.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\Renderer\AccelerationStructure.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Renderer\RayTracingPipeline.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <None Include="assets\shaders\blurShader.frag" />
@@ -343,5 +358,12 @@
     <None Include="assets\shaders\ptSphere.comp" />
     <None Include="assets\shaders\ptCornellCOMP.spv" />
     <None Include="assets\shaders\ptCornell.comp" />
+    <None Include="assets\shaders\ptScene.rchit" />
+    <None Include="assets\shaders\ptScene.rgen" />
+    <None Include="assets\shaders\ptScene.rmiss" />
+    <None Include="assets\shaders\ptSceneCommon.glsl" />
+    <None Include="assets\shaders\ptSceneRCHIT.spv" />
+    <None Include="assets\shaders\ptSceneRGEN.spv" />
+    <None Include="assets\shaders\ptSceneRMISS.spv" />
   </ItemGroup>
 </Project>

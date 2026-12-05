@@ -22,4 +22,8 @@
 ..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe cloudCompute.comp -o cloudComputeCOMP.spv
 ..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe noise3D.comp -o noise3DCOMP.spv
 ..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe ptCornell.comp -o ptCornellCOMP.spv
+REM Ray tracing stages need SPIR-V 1.4+, so target Vulkan 1.3 (the default target is 1.0).
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptScene.rgen -o ptSceneRGEN.spv
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptScene.rmiss -o ptSceneRMISS.spv
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptScene.rchit -o ptSceneRCHIT.spv
 pause

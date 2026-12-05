@@ -1,5 +1,7 @@
 #include "PathTracer.h"
 
+#include "AccelerationStructure.h"
+#include "Buffer.h"
 #include "Camera.h"
 #include "CommandBuffer.h"
 #include "ComputePipeline.h"
@@ -9,24 +11,30 @@
 #include "EngineInternal.h"
 #include "Framebuffer.h"
 #include "Image.h"
+#include "Model.h"
 #include "PhysicalDevice.h"
 #include "Pipeline.h"
+#include "RayTracingPipeline.h"
 #include "Renderer/RenderPass.h"
+#include "Scene.h"
+#include "StaticMeshObject.h"
 #include "Surface.h"
 #include "Swapchain.h"
 #include "VulkanContext.h"
 
 #include <cmath>
 #include <imgui_impl_vulkan.h>
+#include <unordered_map>
 
 extern FrameSync GFrameSync;
 
 namespace
 {
-// How the trace pass touches _OutputImage each frame: the compute shader reads last frame's running average
-// and writes the new one (imageLoad + imageStore). When the trace pass becomes vkCmdTraceRaysKHR, the stage
-// becomes VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR and every barrier below follows automatically.
-constexpr VkPipelineStageFlags kTraceStage       = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+// How the trace pass touches _OutputImage each frame: it reads last frame's running average and writes the new
+// one (imageLoad + imageStore). It's either the Cornell compute pass or the scene's ray-tracing pass, depending
+// on the View in ImGui, and the view can change between frames, so barriers name both stages: "whichever trace
+// pass ran". The one that didn't run simply has nothing to wait for.
+constexpr VkPipelineStageFlags kTraceStages      = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR;
 constexpr VkAccessFlags        kTraceWriteAccess = VK_ACCESS_SHADER_WRITE_BIT;
 constexpr VkAccessFlags        kTraceAccess      = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
 
@@ -71,6 +79,34 @@ bool IsSRGBFormat(VkFormat InFormat)
             return false;
     }
 }
+
+VkDescriptorSet AllocateDescriptorSet(VkDevice InDevice, const DescriptorPool& InPool, DescriptorSetLayout& InLayout)
+{
+    VkDescriptorSetAllocateInfo allocInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    allocInfo.descriptorPool     = InPool.GetDescriptorPool();
+    allocInfo.descriptorSetCount = 1;
+    allocInfo.pSetLayouts        = &InLayout.GetDescriptorLayout();
+
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    ENSURE(vkAllocateDescriptorSets(InDevice, &allocInfo, &set) == VK_SUCCESS, "Failed to allocate a path tracer descriptor set.");
+    return set;
+}
+
+// glm stores a matrix column by column (m[column][row]). A TLAS instance wants VkTransformMatrixKHR: 3 rows x 4
+// columns stored row by row, without the bottom row (always 0 0 0 1 for an affine transform). So: transpose
+// and keep 3 rows. Copying the glm matrix's memory straight in would compile and silently give sheared garbage.
+VkTransformMatrixKHR ToVkTransform(const glm::mat4& InMatrix)
+{
+    VkTransformMatrixKHR transform{};
+    for (int row = 0; row < 3; row++)
+    {
+        for (int column = 0; column < 4; column++)
+        {
+            transform.matrix[row][column] = InMatrix[column][row];
+        }
+    }
+    return transform;
+}
 } // namespace
 
 VulkanPathTracer::VulkanPathTracer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera)
@@ -80,9 +116,8 @@ VulkanPathTracer::VulkanPathTracer(VulkanContext& InContext, Ref<Swapchain> InSw
 
 void VulkanPathTracer::Init()
 {
-    // The device enabled the RT extensions (GetDeviceRequirements); fetching their entry points is ours to do.
-    _RT.Load(_Context.GetDevice()->GetVKDevice());
-    QueryRayTracingProperties();
+    // The device enabled the RT extensions (ResolveDeviceRequirementsFor); entry points and limits are ours to fetch.
+    _RTContext.Init(_Context.GetDevice()->GetVKDevice(), _Context.GetPhysicalDevice()->GetVKPhysicalDevice());
     UpdateViewport_Scissor();
 
     // Shared swapchain infrastructure from the base. InitImGui() (called right after Init) needs the render pass.
@@ -90,13 +125,14 @@ void VulkanPathTracer::Init()
     CreateSwapchainFramebuffers();
     CreateCommandBuffers();
 
-    // Small private pool. Grows new descriptor types as later parts add them (AS, buffers, textures).
-    _DescriptorPool = make_s<DescriptorPool>(4, std::vector<VkDescriptorType>{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE });
+    // Small private pool: 2 sets (output + scene); grows new descriptor types as later parts add them (textures).
+    _DescriptorPool = make_s<DescriptorPool>(
+        4, std::vector<VkDescriptorType>{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER });
 
     CreateOutputImage();
-    CreateOutputDescriptor();
-    UpdateOutputDescriptor();
-    CreateTracePass();
+    CreateDescriptorSets();
+    UpdateOutputDescriptors();
+    CreateTracePasses();
     CreateDisplayPipeline();
 
     // The surface prefers R8G8B8A8_UNORM, which does NOT encode sRGB on write. If we ever end up with
@@ -108,22 +144,68 @@ void VulkanPathTracer::SetScene(const Ref<Scene>& InScene)
 {
     VulkanRendererBase::SetScene(InScene);
 
-    // Part 1/2: build one BLAS per model and a TLAS over the scene's mesh objects here.
+    BuildAccelerationStructures();
     ResetAccumulation();
 }
 
-void VulkanPathTracer::QueryRayTracingProperties()
+void VulkanPathTracer::BuildAccelerationStructures()
 {
-    // Properties use the same pNext-chain pattern as features.
-    VkPhysicalDeviceProperties2 properties{ VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
-    properties.pNext            = &_RTPipelineProperties;
-    _RTPipelineProperties.pNext = &_ASProperties;
-    _ASProperties.pNext         = nullptr;
+    // A previous scene's structures may still be in use by frames in flight, and the scene descriptor set
+    // that points at them can't be rewritten while a submitted command buffer uses it.
+    vkDeviceWaitIdle(_Context.GetDevice()->GetVKDevice());
+    _TLAS.reset();
+    _BLASes.clear();
+    _GeometryTable.reset();
 
-    vkGetPhysicalDeviceProperties2(_Context.GetPhysicalDevice()->GetVKPhysicalDevice(), &properties);
+    // One BLAS per unique Model: objects that share a Model become instances of the same BLAS.
+    struct BuiltModel
+    {
+        const AccelerationStructure* BLAS;
+        uint32_t                     FirstRecord; // index of the model's first GeometryRecord
+    };
+    std::unordered_map<const Model*, BuiltModel>    builtModels;
+    std::vector<GeometryRecord>                     records;
+    std::vector<VkAccelerationStructureInstanceKHR> instances;
 
-    // Don't keep pointers to a stack object around.
-    _RTPipelineProperties.pNext = nullptr;
+    // Mesh objects only: the path tracer scene has no emissive objects or torches yet.
+    for (const Ref<StaticMeshObject>& object : _Scene->GetMeshObjects())
+    {
+        const Model* model = object->GetModel().get();
+
+        auto built = builtModels.find(model);
+        if (built == builtModels.end())
+        {
+            const uint32_t firstRecord = static_cast<uint32_t>(records.size());
+            _BLASes.push_back(BuildBottomLevel(_RTContext, *model, object->GetName(), records));
+            built = builtModels.emplace(model, BuiltModel{ _BLASes.back().get(), firstRecord }).first;
+        }
+
+        VkAccelerationStructureInstanceKHR instance{};
+        instance.transform = ToVkTransform(object->GetTransform()); // the Sponza scale, the helmet's placement, ...
+        // Free 24-bit value the hit shader reads as gl_InstanceCustomIndexEXT. We store where this model's
+        // geometry records start, so record = gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT.
+        instance.instanceCustomIndex = built->second.FirstRecord;
+        // ANDed with the cull mask each traceRayEXT passes; the instance is only hit if the result is non-zero.
+        // 0xFF = every ray sees it. (Later: e.g. a bit for "casts shadows".)
+        instance.mask = 0xFF;
+        // Added when picking the hit record in the SBT. One hit shader for everything, so 0.
+        instance.instanceShaderBindingTableRecordOffset = 0;
+        // Hit both sides of every triangle: Sponza has single-sided cloth and walls, and we'll trace from inside.
+        instance.flags                          = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        instance.accelerationStructureReference = built->second.BLAS->GetDeviceAddress();
+        instances.push_back(instance);
+    }
+
+    ENSURE(records.size() < (1u << 24), "Too many meshes: instanceCustomIndex only has 24 bits.");
+    _TLAS = BuildTopLevel(_RTContext, instances);
+
+    // Read by the closest-hit shader on every hit, so it lives in device-local memory.
+    _GeometryTable = make_u<Buffer>(records.size() * sizeof(GeometryRecord), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, records.data());
+
+    _InstanceCount = static_cast<uint32_t>(instances.size());
+    _GeometryCount = static_cast<uint32_t>(records.size());
+
+    UpdateSceneDescriptors();
 }
 
 void VulkanPathTracer::CreateOutputImage()
@@ -137,33 +219,48 @@ void VulkanPathTracer::CreateOutputImage()
     ResetAccumulation();
 }
 
-void VulkanPathTracer::CreateOutputDescriptor()
+void VulkanPathTracer::CreateDescriptorSets()
 {
-    // Both passes touch the image 1:1 per pixel, so one storage-image descriptor serves both: the trace pass
-    // writes with imageStore, the display pass reads with imageLoad. No sampler needed (and RGBA32F linear
-    // filtering isn't guaranteed anyway).
+    // Every pass touches the output image 1:1 per pixel, so it's a storage image everywhere: imageStore to
+    // write, imageLoad to read. No sampler needed (and RGBA32F linear filtering isn't guaranteed anyway).
     _OutputSetLayout = make_s<DescriptorSetLayout>(std::vector<DescriptorBinding>{
         { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
     });
 
-    VkDescriptorSetAllocateInfo allocInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
-    allocInfo.descriptorPool     = _DescriptorPool->GetDescriptorPool();
-    allocInfo.descriptorSetCount = 1;
-    allocInfo.pSetLayouts        = &_OutputSetLayout->GetDescriptorLayout();
-    ENSURE(
-        vkAllocateDescriptorSets(_Context.GetDevice()->GetVKDevice(), &allocInfo, &_OutputSet) == VK_SUCCESS,
-        "Failed to allocate the path tracer output descriptor set.");
+    // Stage flags say which shaders may see each binding: raygen writes the image and traces against the TLAS,
+    // only closest-hit reads the geometry table.
+    _SceneSetLayout = make_s<DescriptorSetLayout>(std::vector<DescriptorBinding>{
+        { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR },
+        { 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR },
+        { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR },
+    });
+
+    const VkDevice device = _Context.GetDevice()->GetVKDevice();
+    _OutputSet            = AllocateDescriptorSet(device, *_DescriptorPool, *_OutputSetLayout);
+    _SceneSet             = AllocateDescriptorSet(device, *_DescriptorPool, *_SceneSetLayout);
 }
 
-void VulkanPathTracer::CreateTracePass()
+void VulkanPathTracer::CreateTracePasses()
 {
-    _TracePass = make_u<ComputePipeline>(
+    _CornellPass = make_u<ComputePipeline>(
         _Context,
         ComputePipelineDesc{
             .ShaderPath       = "assets/shaders/ptCornellCOMP.spv",
             .SetLayouts       = { _OutputSetLayout },
             .PushConstantSize = sizeof(TracePushConstants),
             .GroupSize        = { 8, 8 },
+        });
+
+    _ScenePass = make_u<RayTracingPipeline>(
+        _Context,
+        _RTContext,
+        RayTracingPipelineDesc{
+            .RaygenShaderPath     = "assets/shaders/ptSceneRGEN.spv",
+            .MissShaderPath       = "assets/shaders/ptSceneRMISS.spv",
+            .ClosestHitShaderPath = "assets/shaders/ptSceneRCHIT.spv",
+            .SetLayouts           = { _SceneSetLayout },
+            .PushConstantSize     = sizeof(TracePushConstants),
+            .PushConstantStages   = VK_SHADER_STAGE_RAYGEN_BIT_KHR,
         });
 }
 
@@ -179,30 +276,67 @@ void VulkanPathTracer::CreateDisplayPipeline()
                            .Build();
 }
 
-void VulkanPathTracer::UpdateOutputDescriptor()
+void VulkanPathTracer::UpdateOutputDescriptors()
 {
     VkDescriptorImageInfo imageInfo{};
     imageInfo.imageView   = _OutputImage->GetImageView();
     imageInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL; // storage images must be in GENERAL when accessed
     imageInfo.sampler     = VK_NULL_HANDLE;
 
-    VkWriteDescriptorSet write{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-    write.dstSet          = _OutputSet;
-    write.dstBinding      = 0;
-    write.descriptorCount = 1;
-    write.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    write.pImageInfo      = &imageInfo;
+    // Binding 0 of both sets is the output image.
+    VkWriteDescriptorSet writes[2]{};
+    for (int i = 0; i < 2; i++)
+    {
+        writes[i]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+        writes[i].dstSet          = i == 0 ? _OutputSet : _SceneSet;
+        writes[i].dstBinding      = 0;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        writes[i].pImageInfo      = &imageInfo;
+    }
 
-    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), 1, &write, 0, nullptr);
+    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), 2, writes, 0, nullptr);
+}
+
+void VulkanPathTracer::UpdateSceneDescriptors()
+{
+    // An acceleration structure is neither an image nor a buffer, so none of VkWriteDescriptorSet's pImageInfo /
+    // pBufferInfo / pTexelBufferView fit. It goes in a struct chained on pNext instead.
+    const VkAccelerationStructureKHR             tlas = _TLAS->GetHandle();
+    VkWriteDescriptorSetAccelerationStructureKHR tlasInfo{ VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR };
+    tlasInfo.accelerationStructureCount = 1;
+    tlasInfo.pAccelerationStructures    = &tlas;
+
+    VkDescriptorBufferInfo tableInfo{};
+    tableInfo.buffer = _GeometryTable->GetVKBuffer();
+    tableInfo.offset = 0;
+    tableInfo.range  = VK_WHOLE_SIZE;
+
+    VkWriteDescriptorSet writes[2]{};
+    writes[0]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    writes[0].pNext           = &tlasInfo;
+    writes[0].dstSet          = _SceneSet;
+    writes[0].dstBinding      = 1;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType  = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+
+    writes[1]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    writes[1].dstSet          = _SceneSet;
+    writes[1].dstBinding      = 2;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[1].pBufferInfo     = &tableInfo;
+
+    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), 2, writes, 0, nullptr);
 }
 
 void VulkanPathTracer::OnResize()
 {
     // HandleWindowResize already waited for the device to go idle, so the old image is safe to drop.
     CreateOutputImage();
-    UpdateOutputDescriptor();
+    UpdateOutputDescriptors();
     // The display pipeline uses dynamic viewport/scissor and the swapchain render pass is format-only,
-    // so neither needs rebuilding.
+    // so neither needs rebuilding. The RT pass's grid size is passed per frame.
 }
 
 void VulkanPathTracer::ResetAccumulation()
@@ -233,12 +367,14 @@ void VulkanPathTracer::RenderFrame(float InDeltaTime)
 
     RecordTracePass(cmd);
 
+    // Read-after-write: the display pass must see what the trace pass wrote. Unlike write-after-read, this needs
+    // a *memory* dependency (srcAccess = the write, dstAccess = the read) so caches get flushed/invalidated.
     ImageBarrier(
         cmd,
         _OutputImage->GetVKImage(),
         VK_IMAGE_LAYOUT_GENERAL,
         VK_IMAGE_LAYOUT_GENERAL,
-        kTraceStage,
+        kTraceStages,
         kTraceWriteAccess,
         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         VK_ACCESS_SHADER_READ_BIT);
@@ -258,16 +394,16 @@ void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
     if (_OutputNeedsLayoutInit)
     {
         // A fresh image is in UNDEFINED. Transition once to GENERAL and keep it there forever:
-        // GENERAL is the only layout that allows storage-image access, and sampling/imageLoad from it
-        // is legal too, so there's no reason to bounce between layouts every frame.
+        // GENERAL is the only layout that allows storage-image access, and imageLoad from it is legal too,
+        // so there's no reason to bounce between layouts every frame.
         // Contents are undefined after this, which is fine: _AccumulatedFrames is 0 for a new image, so the
         // shader overwrites instead of reading.
-        ImageBarrier(InCmd, outputImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kTraceStage, kTraceAccess);
+        ImageBarrier(InCmd, outputImage, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, kTraceStages, kTraceAccess);
         _OutputNeedsLayoutInit = false;
     }
     else
     {
-        // Accumulation made the trace pass read-modify-write, so this barrier now covers two hazards:
+        // The trace pass is read-modify-write, so this barrier covers two hazards:
         //  - write-after-read against last frame's display pass (execution dependency only), and
         //  - read-after-write against last frame's trace pass: we imageLoad the average it wrote. That needs
         //    a memory dependency, so the write is in srcAccess and the read in dstAccess.
@@ -276,9 +412,9 @@ void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
             outputImage,
             VK_IMAGE_LAYOUT_GENERAL,
             VK_IMAGE_LAYOUT_GENERAL,
-            kTraceStage | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+            kTraceStages | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
             kTraceWriteAccess,
-            kTraceStage,
+            kTraceStages,
             kTraceAccess);
     }
 
@@ -300,12 +436,26 @@ void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
     params.FrameIndex  = _FrameIndex;
     params.SampleCount = _AccumulatedFrames;
     params.MaxBounces  = static_cast<uint32_t>(_MaxBounces);
+    params.ViewMode    = static_cast<uint32_t>(_ViewMode);
 
-    // ── Dispatch: one invocation per pixel, in 8x8 groups ──
-    _TracePass->Bind(InCmd);
-    _TracePass->BindDescriptorSet(InCmd, _OutputSet);
-    _TracePass->PushConstants(InCmd, params);
-    _TracePass->DispatchForExtent(InCmd, _OutputExtent.width, _OutputExtent.height);
+    if (_ViewMode == ViewMode::CornellReference)
+    {
+        // One compute invocation per pixel, in 8x8 groups.
+        _CornellPass->Bind(InCmd);
+        _CornellPass->BindDescriptorSet(InCmd, _OutputSet);
+        _CornellPass->PushConstants(InCmd, params);
+        _CornellPass->DispatchForExtent(InCmd, _OutputExtent.width, _OutputExtent.height);
+    }
+    else
+    {
+        ENSURE(_TLAS != nullptr, "Scene views need a TLAS: SetScene must run before the first frame.");
+
+        // One raygen invocation per pixel; the SBT decides which miss/hit shaders its ray runs.
+        _ScenePass->Bind(InCmd);
+        _ScenePass->BindDescriptorSet(InCmd, _SceneSet);
+        _ScenePass->PushConstants(InCmd, params);
+        _ScenePass->TraceRays(InCmd, _OutputExtent.width, _OutputExtent.height);
+    }
 }
 
 void VulkanPathTracer::RecordDisplayPass(VkCommandBuffer InCmd)
@@ -334,27 +484,46 @@ void VulkanPathTracer::DrawImGuiPanel()
     ImGui::Text("GPU: %s", _Context.GetPhysicalDevice()->GetVKProperties().deviceName);
     ImGui::Text("Output: %u x %u RGBA32F", _OutputExtent.width, _OutputExtent.height);
 
-    if (ImGui::CollapsingHeader("Ray tracing limits", ImGuiTreeNodeFlags_DefaultOpen))
+    if (ImGui::CollapsingHeader("Ray tracing limits"))
     {
-        ImGui::Text("shaderGroupHandleSize      : %u", _RTPipelineProperties.shaderGroupHandleSize);
-        ImGui::Text("shaderGroupHandleAlignment : %u", _RTPipelineProperties.shaderGroupHandleAlignment);
-        ImGui::Text("shaderGroupBaseAlignment   : %u", _RTPipelineProperties.shaderGroupBaseAlignment);
-        ImGui::Text("maxRayRecursionDepth       : %u", _RTPipelineProperties.maxRayRecursionDepth);
-        ImGui::Text("maxRayDispatchInvocations  : %u", _RTPipelineProperties.maxRayDispatchInvocationCount);
-        ImGui::Text("AS scratch alignment       : %u", _ASProperties.minAccelerationStructureScratchOffsetAlignment);
-        ImGui::Text("maxGeometryCount (per BLAS): %llu", static_cast<unsigned long long>(_ASProperties.maxGeometryCount));
-        ImGui::Text("maxInstanceCount (per TLAS): %llu", static_cast<unsigned long long>(_ASProperties.maxInstanceCount));
+        const auto& pipeline = _RTContext.PipelineProperties;
+        const auto& as       = _RTContext.ASProperties;
+        ImGui::Text("shaderGroupHandleSize      : %u", pipeline.shaderGroupHandleSize);
+        ImGui::Text("shaderGroupHandleAlignment : %u", pipeline.shaderGroupHandleAlignment);
+        ImGui::Text("shaderGroupBaseAlignment   : %u", pipeline.shaderGroupBaseAlignment);
+        ImGui::Text("maxRayRecursionDepth       : %u", pipeline.maxRayRecursionDepth);
+        ImGui::Text("maxRayDispatchInvocations  : %u", pipeline.maxRayDispatchInvocationCount);
+        ImGui::Text("AS scratch alignment       : %u", as.minAccelerationStructureScratchOffsetAlignment);
+        ImGui::Text("maxGeometryCount (per BLAS): %llu", static_cast<unsigned long long>(as.maxGeometryCount));
+        ImGui::Text("maxInstanceCount (per TLAS): %llu", static_cast<unsigned long long>(as.maxInstanceCount));
     }
 
     if (ImGui::CollapsingHeader("Path tracing", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        ImGui::Text("Samples per pixel: %u", _AccumulatedFrames);
-
-        // Changing the bounce count changes the image the average converges to, so restart it.
-        if (ImGui::SliderInt("Max bounces", &_MaxBounces, 0, 16))
+        int         view    = static_cast<int>(_ViewMode);
+        const char* views[] = { "Cornell box (compute reference)", "Scene: mesh IDs (HW RT)", "Scene: geometric normals (HW RT)" };
+        if (ImGui::Combo("View", &view, views, IM_ARRAYSIZE(views)))
         {
+            _ViewMode = static_cast<ViewMode>(view);
             ResetAccumulation();
         }
+
+        ImGui::Text("Samples per pixel: %u", _AccumulatedFrames);
+
+        if (_ViewMode == ViewMode::CornellReference)
+        {
+            // Changing the bounce count changes the image the average converges to, so restart it.
+            if (ImGui::SliderInt("Max bounces", &_MaxBounces, 0, 16))
+            {
+                ResetAccumulation();
+            }
+        }
+        else
+        {
+            ImGui::Text("Scene: %u instances, %zu BLASes, %u meshes", _InstanceCount, _BLASes.size(), _GeometryCount);
+            ImGui::TextDisabled("Debug colours: set Tonemapper to None to see them unaltered.");
+        }
+
         if (ImGui::Button("Reset accumulation"))
         {
             ResetAccumulation();
@@ -380,9 +549,18 @@ void VulkanPathTracer::Cleanup()
     vkDeviceWaitIdle(_Context.GetDevice()->GetVKDevice());
 
     _DisplayPipeline.reset();
-    _TracePass.reset();
+    _ScenePass.reset();
+    _CornellPass.reset();
+
+    // Acceleration structures before _RTContext goes (it's a member, so it outlives these anyway).
+    _TLAS.reset();
+    _BLASes.clear();
+    _GeometryTable.reset();
+
+    _SceneSetLayout.reset();
     _OutputSetLayout.reset();
-    _OutputSet = VK_NULL_HANDLE; // freed with the pool
+    _SceneSet  = VK_NULL_HANDLE; // freed with the pool
+    _OutputSet = VK_NULL_HANDLE;
     _DescriptorPool.reset();
     _OutputImage.reset();
 

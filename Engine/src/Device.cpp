@@ -27,6 +27,7 @@ static bool ValidateFeatureSupport(VkPhysicalDevice InPhysicalDevice, const Devi
 #define CHECK_FEATURE(Path) allSupported &= CheckFeature(InRequested.Path, deviceFeatureCapabilities.Path, #Path)
     CHECK_FEATURE(Core.features.samplerAnisotropy);
     CHECK_FEATURE(Core.features.geometryShader);
+    CHECK_FEATURE(Core.features.shaderInt64);
     CHECK_FEATURE(Vulkan12.bufferDeviceAddress);
     CHECK_FEATURE(Vulkan13.dynamicRendering);
     if (InIncludeRayTracing)
