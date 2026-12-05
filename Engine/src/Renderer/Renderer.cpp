@@ -100,8 +100,12 @@ void VulkanRendererBase::EndFrame()
     presentInfo.pImageIndices      = &_CurrentSwapchainImageIndex;
     presentInfo.pResults           = nullptr;
 
-    VkResult result                = vkQueuePresentKHR(queue, &presentInfo);
-    ENSURE(result == VK_SUCCESS, "Failed to present swap chain image!");
+    // OUT_OF_DATE / SUBOPTIMAL: the window changed size between acquiring this image and presenting it. Not an error:
+    // the swapchain no longer matches the window and has to be recreated. Once out of date, the next
+    // vkAcquireNextImageKHR reports it too (and the resize callback has set IsWindowResized), so BeginFrame's
+    // HandleWindowResize does the recreation, the same way it does for a resize noticed at acquire time.
+    VkResult result = vkQueuePresentKHR(queue, &presentInfo);
+    ENSURE(result == VK_SUCCESS || result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR, "Failed to present swap chain image!");
 }
 
 void VulkanRendererBase::InitImGui()
@@ -292,6 +296,10 @@ void VulkanForwardRenderer::OnResize()
 
     finalPassSampler = Utils::CreateSampler(bokehPassImage, ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
     Utils::UpdateDescriptorSet(finalPassDescriptorSet, finalPassSampler, bokehPassImage->GetImageView(), 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    // The final pass now samples the DoF output whatever the checkbox says. Record that, so the next frame's
+    // ApplyDepthOfFieldSetting switches it back to the bloom output if DoF is off (otherwise it would sample a
+    // bokeh image nothing writes any more).
+    _DepthOfFieldWired = true;
 
     bokehPassSceneSampler =
         Utils::CreateSampler(bloomAgent->GetPostProcessedImage(), ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
@@ -734,6 +742,23 @@ void VulkanForwardRenderer::CreatePointShadowRenderPass()
     _PointShadowRenderPass = std::make_unique<RenderPass>(_Context, shadowRenderPassInfo);
 }
 
+// Called at the start of RenderFrame, before anything is recorded. Switching DoF destroys finalPassSampler and
+// rewrites finalPassDescriptorSet. The checkbox used to do that from inside the ImGui code, which runs in the
+// middle of recording the swapchain pass, after the set was already bound: changing a bound set or destroying a
+// sampler it uses invalidates the command buffer being recorded, so every later command in it was rejected.
+// Here nothing has been recorded yet, and Enable/DisableDepthOfField wait for the device to go idle, so the
+// frames still in flight are done with the set as well.
+void VulkanForwardRenderer::ApplyDepthOfFieldSetting()
+{
+    if (enableDepthOfField == _DepthOfFieldWired)
+    {
+        return;
+    }
+
+    enableDepthOfField ? EnableDepthOfField() : DisableDepthOfField();
+    _DepthOfFieldWired = enableDepthOfField;
+}
+
 void VulkanForwardRenderer::EnableDepthOfField()
 {
     vkDeviceWaitIdle(_Context.GetDevice()->GetVKDevice());
@@ -850,6 +875,9 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
     }
 
     _DeltaTime = InDeltaTime;
+
+    // A DoF checkbox change from last frame's ImGui takes effect here, before recording starts.
+    ApplyDepthOfFieldSetting();
 
     // Flicker torch light intensities
     lightFlickerRate -= _DeltaTime;
@@ -1328,8 +1356,9 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                 if (ImGui::Checkbox("Point light shadows", &pointLightShadows))
                     pointLightShadows ? globalParametersUBO.enablePointLightShadows.x = 1.0f : globalParametersUBO.enablePointLightShadows.x = 0.0f;
 
-                if (ImGui::Checkbox("Enable Depth of Field", &enableDepthOfField))
-                    enableDepthOfField ? EnableDepthOfField() : DisableDepthOfField();
+                // Only records the request: we're mid-recording here, with finalPassDescriptorSet already bound.
+                // ApplyDepthOfFieldSetting does the switch at the start of the next frame.
+                ImGui::Checkbox("Enable Depth of Field", &enableDepthOfField);
 
                 if (ImGui::Checkbox("Show DOF focus", &showDOFFocus))
                     showDOFFocus ? globalParametersUBO.showDOFFocus.x = 1.0f : globalParametersUBO.showDOFFocus.x = 0.0f;

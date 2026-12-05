@@ -121,7 +121,11 @@ class VulkanForwardRenderer : public VulkanRendererBase
 
     bool pointLightShadows  = true;
     bool showDOFFocus       = false;
-    bool enableDepthOfField = true;
+    bool enableDepthOfField = true; // what the ImGui checkbox asks for
+
+    // What finalPassDescriptorSet actually samples right now: true = the DoF (bokeh) output, false = the bloom
+    // output. ApplyDepthOfFieldSetting brings it in line with enableDepthOfField at the start of a frame.
+    bool _DepthOfFieldWired = true;
 
     std::random_device               rd; // obtain a random number from hardware
     std::mt19937                     gen; // seed the generator
@@ -252,6 +256,7 @@ class VulkanForwardRenderer : public VulkanRendererBase
     void CreatePointShadowRenderPass();
 
     // Specific funcs.
+    void ApplyDepthOfFieldSetting();
     void EnableDepthOfField();
     void DisableDepthOfField();
     void SyncLightsToUBO();
