@@ -4,6 +4,27 @@
 #include <vulkan/vulkan.h>
 
 class Image;
+
+// glTF metallic-roughness constants for one mesh. Where a texture exists, glTF multiplies it by these; without
+// one, these are the whole value. Read by the path tracer; the raster shaders use the textures alone.
+struct MaterialParams
+{
+    enum class AlphaMode : uint32_t
+    {
+        Opaque = 0, // alpha ignored
+        Mask   = 1, // alpha-tested: fully visible where alpha >= AlphaCutoff, invisible elsewhere (leaves, chains)
+        Blend  = 2, // translucent; the path tracer treats it like Mask for now
+    };
+
+    glm::vec4 BaseColorFactor{ 1.0f };
+    glm::vec3 EmissiveFactor{ 0.0f }; // already scaled by KHR_materials_emissive_strength when present
+    float     MetallicFactor  = 1.0f;
+    float     RoughnessFactor = 1.0f;
+    AlphaMode Alpha           = AlphaMode::Opaque;
+    float     AlphaCutoff     = 0.5f;
+    bool      DoubleSided     = false;
+};
+
 class Mesh
 {
    public:
@@ -21,6 +42,8 @@ class Mesh
     Ref<Image> GetNormals() const;
     Ref<Image> GetRoughnessMetallic() const;
     Ref<Image> GetCubemapTexture() const;
+
+    const MaterialParams& GetMaterialParams() const;
 
     // Descriptor set — created externally by MeshBinding
     void                   SetDescriptorSet(VkDescriptorSet InSet);
@@ -40,7 +63,8 @@ class Mesh
         const std::vector<uint32_t>& InIndices,
         const Ref<Image>&            InDiffuse,
         const Ref<Image>&            InNormal,
-        const Ref<Image>&            InRoughnessMetallic);
+        const Ref<Image>&            InRoughnessMetallic,
+        const MaterialParams&        InMaterialParams);
 
     Mesh(const float* InVertices, uint32_t InFloatCount, size_t InVertexCount, const Ref<Image>& InTexture = nullptr);
 
@@ -57,6 +81,8 @@ class Mesh
     Ref<Image> _Normals           = nullptr;
     Ref<Image> _RoughnessMetallic = nullptr;
     Ref<Image> _CubemapTexture    = nullptr;
+
+    MaterialParams _MaterialParams;
 
     friend class Model;
 };

@@ -24,6 +24,18 @@ DescriptorPool::DescriptorPool(uint32_t maximumDescriptorCount, std::vector<VkDe
         "Failed to create descriptor pool!");
 }
 
+DescriptorPool::DescriptorPool(uint32_t InMaxSets, const std::vector<VkDescriptorPoolSize>& InPoolSizes)
+{
+    VkDescriptorPoolCreateInfo poolInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+    poolInfo.poolSizeCount = static_cast<uint32_t>(InPoolSizes.size());
+    poolInfo.pPoolSizes    = InPoolSizes.data();
+    poolInfo.maxSets       = InMaxSets;
+
+    ENSURE(
+        vkCreateDescriptorPool(EngineInternal::GetContext().GetDevice()->GetVKDevice(), &poolInfo, nullptr, &_DescriptorPool) == VK_SUCCESS,
+        "Failed to create descriptor pool!");
+}
+
 DescriptorPool::~DescriptorPool()
 {
     vkDestroyDescriptorPool(EngineInternal::GetContext().GetDevice()->GetVKDevice(), _DescriptorPool, nullptr);
@@ -37,6 +49,8 @@ const VkDescriptorPool& DescriptorPool::GetDescriptorPool() const
 DescriptorSetLayout::DescriptorSetLayout(const std::vector<DescriptorBinding>& InBindings) : _Bindings(InBindings)
 {
     std::vector<VkDescriptorSetLayoutBinding> vkBindings(InBindings.size());
+    std::vector<VkDescriptorBindingFlags>     bindingFlags(InBindings.size());
+    bool                                      anyBindingFlags = false;
 
     for (int i = 0; i < InBindings.size(); i++)
     {
@@ -45,12 +59,24 @@ DescriptorSetLayout::DescriptorSetLayout(const std::vector<DescriptorBinding>& I
         vkBindings[i].descriptorCount    = InBindings[i].Count;
         vkBindings[i].stageFlags         = InBindings[i].ShaderStage;
         vkBindings[i].pImmutableSamplers = nullptr;
+
+        bindingFlags[i] = InBindings[i].Flags;
+        anyBindingFlags |= InBindings[i].Flags != 0;
     }
 
     VkDescriptorSetLayoutCreateInfo layoutInfo{};
     layoutInfo.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
     layoutInfo.bindingCount = static_cast<uint32_t>(vkBindings.size());
     layoutInfo.pBindings    = vkBindings.data();
+
+    // Per-binding flags travel in a separate struct (one entry per binding, same order), chained only when used.
+    VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO };
+    flagsInfo.bindingCount  = static_cast<uint32_t>(bindingFlags.size());
+    flagsInfo.pBindingFlags = bindingFlags.data();
+    if (anyBindingFlags)
+    {
+        layoutInfo.pNext = &flagsInfo;
+    }
 
     ENSURE(
         vkCreateDescriptorSetLayout(EngineInternal::GetContext().GetDevice()->GetVKDevice(), &layoutInfo, nullptr, &_Layout) == VK_SUCCESS,

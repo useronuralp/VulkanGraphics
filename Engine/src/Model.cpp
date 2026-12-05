@@ -3,33 +3,94 @@
 #include "Mesh.h"
 #include "Model.h"
 
+#include <assimp/GltfMaterial.h>
 #include <assimp/Importer.hpp>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
+#include <cstring>
 #include <vulkan/vulkan.h>
 
 namespace
 {
 // Must mirror the order and sizes ProcessMesh writes attributes in; ProcessMesh ENSUREs that it does.
 // NONE (-1) has every bit set, so it means "load everything" here as well, matching what ProcessMesh writes for it.
-uint32_t VertexStrideFor(LoadingFlags InFlags)
+VertexLayout VertexLayoutFor(LoadingFlags InFlags)
 {
-    uint32_t floats = 0;
-    if (InFlags & LOAD_VERTEX_POSITIONS)
-        floats += 3;
-    if (InFlags & LOAD_UV)
-        floats += 2;
-    if (InFlags & LOAD_NORMALS)
-        floats += 3;
-    if (InFlags & LOAD_TANGENT)
-        floats += 3;
-    if (InFlags & LOAD_BITANGENT)
-        floats += 3;
-    return floats * sizeof(float);
+    VertexLayout layout;
+    auto         place = [&](LoadingFlags InAttribute, uint32_t InFloats, int32_t& OutOffset)
+    {
+        if (InFlags & InAttribute)
+        {
+            OutOffset = static_cast<int32_t>(layout.StrideFloats);
+            layout.StrideFloats += InFloats;
+        }
+    };
+    place(LOAD_VERTEX_POSITIONS, 3, layout.PositionOffset);
+    place(LOAD_UV, 2, layout.UVOffset);
+    place(LOAD_NORMALS, 3, layout.NormalOffset);
+    place(LOAD_TANGENT, 3, layout.TangentOffset);
+    place(LOAD_BITANGENT, 3, layout.BitangentOffset);
+    return layout;
+}
+
+// glTF metallic-roughness constants. The raster renderer ignores these (its shaders read textures only); the path
+// tracer multiplies its texture lookups by them, as glTF specifies.
+MaterialParams ReadMaterialParams(const aiMaterial* InMaterial)
+{
+    MaterialParams params;
+
+    aiColor4D baseColor;
+    if (InMaterial->Get(AI_MATKEY_BASE_COLOR, baseColor) == AI_SUCCESS || InMaterial->Get(AI_MATKEY_COLOR_DIFFUSE, baseColor) == AI_SUCCESS)
+    {
+        params.BaseColorFactor = { baseColor.r, baseColor.g, baseColor.b, baseColor.a };
+    }
+
+    // Assimp always writes the metallic factor for glTF (default 1). A format without one isn't metallic-roughness
+    // at all, so treat it as a plain dielectric.
+    float value = 0.0f;
+    params.MetallicFactor = InMaterial->Get(AI_MATKEY_METALLIC_FACTOR, value) == AI_SUCCESS ? value : 0.0f;
+    if (InMaterial->Get(AI_MATKEY_ROUGHNESS_FACTOR, value) == AI_SUCCESS)
+    {
+        params.RoughnessFactor = value;
+    }
+
+    aiColor3D emissive;
+    if (InMaterial->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS)
+    {
+        params.EmissiveFactor = { emissive.r, emissive.g, emissive.b };
+    }
+    if (InMaterial->Get(AI_MATKEY_EMISSIVE_INTENSITY, value) == AI_SUCCESS) // KHR_materials_emissive_strength
+    {
+        params.EmissiveFactor *= value;
+    }
+
+    aiString alphaMode;
+    if (InMaterial->Get(AI_MATKEY_GLTF_ALPHAMODE, alphaMode) == AI_SUCCESS)
+    {
+        if (std::strcmp(alphaMode.C_Str(), "MASK") == 0)
+        {
+            params.Alpha = MaterialParams::AlphaMode::Mask;
+        }
+        else if (std::strcmp(alphaMode.C_Str(), "BLEND") == 0)
+        {
+            params.Alpha = MaterialParams::AlphaMode::Blend;
+        }
+    }
+    if (InMaterial->Get(AI_MATKEY_GLTF_ALPHACUTOFF, value) == AI_SUCCESS)
+    {
+        params.AlphaCutoff = value;
+    }
+
+    int twoSided = 0;
+    if (InMaterial->Get(AI_MATKEY_TWOSIDED, twoSided) == AI_SUCCESS)
+    {
+        params.DoubleSided = twoSided != 0;
+    }
+    return params;
 }
 } // namespace
 
-Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath), _Flags(InFlags), _VertexStride(VertexStrideFor(InFlags))
+Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath), _Flags(InFlags), _VertexLayout(VertexLayoutFor(InFlags))
 {
     _DefaultAlbedo            = make_s<Image>(std::vector{ (std::string(SOLUTION_DIR) + "Engine/assets/textures/Magenta_ERROR.png") }, VK_FORMAT_R8G8B8A8_SRGB);
     _DefaultNormal            = make_s<Image>(std::vector{ (std::string(SOLUTION_DIR) + "Engine/assets/textures/NormalMAP_ERROR.png") }, VK_FORMAT_R8G8B8A8_UNORM);
@@ -65,9 +126,9 @@ Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath
 }
 
 Model::Model(const float* InVertices, uint32_t InFloatCount, const Ref<Image>& InTexture)
-    : _Flags(NONE), _VertexStride(3 * sizeof(float)), _FullPath("No path. Not loaded from a file")
+    : _Flags(NONE), _VertexLayout{ .StrideFloats = 3, .PositionOffset = 0 }, _FullPath("No path. Not loaded from a file")
 {
-    _Meshes.emplace_back(new Mesh(InVertices, InFloatCount, InFloatCount * sizeof(float) / _VertexStride, InTexture));
+    _Meshes.emplace_back(new Mesh(InVertices, InFloatCount, InFloatCount / _VertexLayout.StrideFloats, InTexture));
     _VBO = std::make_unique<VertexBuffer>(_Meshes[0]->GetVertices());
 }
 
@@ -166,9 +227,9 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
         }
     }
 
-    // The BLAS build and DrawIndexed both step through the VBO by _VertexStride, so the attributes written above
-    // must add up to exactly that. Catches VertexStrideFor drifting from this loop if an attribute is added.
-    ENSURE(vertices.size() * sizeof(float) == size_t(InMesh->mNumVertices) * _VertexStride, "Vertex data doesn't match the model's vertex stride.");
+    // The BLAS build, the path tracer's hit shaders and DrawIndexed all step through the VBO by this stride, so the
+    // attributes written above must add up to exactly that. Catches VertexLayoutFor drifting from this loop.
+    ENSURE(vertices.size() == size_t(InMesh->mNumVertices) * _VertexLayout.StrideFloats, "Vertex data doesn't match the model's vertex layout.");
 
     for (unsigned int i = 0; i < InMesh->mNumFaces; i++)
     {
@@ -177,15 +238,22 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
             indices.push_back((uint32_t)face.mIndices[j]);
     }
 
-    if (InMesh->mMaterialIndex >= 0)
+    MaterialParams materialParams;
+    if (InMesh->mMaterialIndex < InScene->mNumMaterials)
     {
-        aiMaterial* material     = InScene->mMaterials[InMesh->mMaterialIndex];
-        diffuseTexture           = LoadMaterialTextures(material, aiTextureType_DIFFUSE, _AlbedoCache);
-        normalTexture            = LoadMaterialTextures(material, aiTextureType_NORMALS, _NormalsCache);
-        roughnessMetallicTexture = LoadMaterialTextures(material, aiTextureType_METALNESS, _RoughnessMetallicCache);
+        aiMaterial* material = InScene->mMaterials[InMesh->mMaterialIndex];
+        materialParams       = ReadMaterialParams(material);
+        diffuseTexture       = LoadMaterialTextures(material, aiTextureType_DIFFUSE, _AlbedoCache);
+        normalTexture        = LoadMaterialTextures(material, aiTextureType_NORMALS, _NormalsCache);
+
+        // glTF's combined metallic-roughness texture. Recent Assimp versions also report it as METALNESS; fall back
+        // to its dedicated glTF slot for versions that don't.
+        const aiTextureType metallicRoughnessType =
+            material->GetTextureCount(aiTextureType_METALNESS) > 0 ? aiTextureType_METALNESS : aiTextureType_GLTF_METALLIC_ROUGHNESS;
+        roughnessMetallicTexture = LoadMaterialTextures(material, metallicRoughnessType, _RoughnessMetallicCache);
     }
 
-    return new Mesh(vertices, InMesh->mNumVertices, indices, diffuseTexture, normalTexture, roughnessMetallicTexture);
+    return new Mesh(vertices, InMesh->mNumVertices, indices, diffuseTexture, normalTexture, roughnessMetallicTexture, materialParams);
 }
 
 Ref<Image> Model::LoadMaterialTextures(aiMaterial* InMat, aiTextureType InType, std::vector<Ref<Image>>& InCache)
@@ -283,7 +351,12 @@ const Unique<IndexBuffer>& Model::GetIBO() const
     return _IBO;
 }
 
+const VertexLayout& Model::GetVertexLayout() const
+{
+    return _VertexLayout;
+}
+
 uint32_t Model::GetVertexStride() const
 {
-    return _VertexStride;
+    return _VertexLayout.StrideFloats * static_cast<uint32_t>(sizeof(float));
 }

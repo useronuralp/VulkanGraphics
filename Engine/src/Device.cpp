@@ -29,6 +29,9 @@ static bool ValidateFeatureSupport(VkPhysicalDevice InPhysicalDevice, const Devi
     CHECK_FEATURE(Core.features.geometryShader);
     CHECK_FEATURE(Core.features.shaderInt64);
     CHECK_FEATURE(Vulkan12.bufferDeviceAddress);
+    CHECK_FEATURE(Vulkan12.runtimeDescriptorArray);
+    CHECK_FEATURE(Vulkan12.shaderSampledImageArrayNonUniformIndexing);
+    CHECK_FEATURE(Vulkan12.descriptorBindingPartiallyBound);
     CHECK_FEATURE(Vulkan13.dynamicRendering);
     if (InIncludeRayTracing)
     {

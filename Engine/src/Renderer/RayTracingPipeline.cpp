@@ -11,16 +11,6 @@
 
 namespace
 {
-// Shader group indices. The pipeline's groups, the handles we fetch for them and the SBT regions all use
-// this order.
-enum ShaderGroup : uint32_t
-{
-    kRaygenGroup = 0,
-    kMissGroup,
-    kHitGroup,
-    kGroupCount
-};
-
 VkShaderModule CreateShaderModule(VkDevice InDevice, const std::string& InPath)
 {
     const std::vector<char> code = Utils::ReadFile(InPath);
@@ -33,11 +23,25 @@ VkShaderModule CreateShaderModule(VkDevice InDevice, const std::string& InPath)
     ENSURE(vkCreateShaderModule(InDevice, &moduleInfo, nullptr, &shaderModule) == VK_SUCCESS, "Failed to create shader module for " + InPath);
     return shaderModule;
 }
+
+VkRayTracingShaderGroupCreateInfoKHR EmptyGroup(VkRayTracingShaderGroupTypeKHR InType)
+{
+    // Every shader slot that doesn't apply to a group must be VK_SHADER_UNUSED_KHR.
+    VkRayTracingShaderGroupCreateInfoKHR group{ VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR };
+    group.type               = InType;
+    group.generalShader      = VK_SHADER_UNUSED_KHR;
+    group.closestHitShader   = VK_SHADER_UNUSED_KHR;
+    group.anyHitShader       = VK_SHADER_UNUSED_KHR;
+    group.intersectionShader = VK_SHADER_UNUSED_KHR;
+    return group;
+}
 } // namespace
 
 RayTracingPipeline::RayTracingPipeline(VulkanContext& InContext, const RayTracingContext& InRT, const RayTracingPipelineDesc& InDesc)
     : _RT(InRT), _Device(InContext.GetDevice()->GetVKDevice()), _PushConstantSize(InDesc.PushConstantSize), _PushConstantStages(InDesc.PushConstantStages)
 {
+    ENSURE(!InDesc.MissShaderPaths.empty(), "A ray tracing pipeline needs at least one miss shader.");
+
     // ── Layout: same idea as for graphics and compute pipelines ──
     std::vector<VkDescriptorSetLayout> setLayouts;
     setLayouts.reserve(InDesc.SetLayouts.size());
@@ -58,65 +62,65 @@ RayTracingPipeline::RayTracingPipeline(VulkanContext& InContext, const RayTracin
     layoutInfo.pPushConstantRanges    = _PushConstantSize > 0 ? &pushRange : nullptr;
     ENSURE(vkCreatePipelineLayout(_Device, &layoutInfo, nullptr, &_Layout) == VK_SUCCESS, "Failed to create ray tracing pipeline layout.");
 
-    // ── Stages: one per shader. Groups below refer to them by index into this array ──
-    VkShaderModule modules[kGroupCount] = {
-        CreateShaderModule(_Device, InDesc.RaygenShaderPath),
-        CreateShaderModule(_Device, InDesc.MissShaderPath),
-        CreateShaderModule(_Device, InDesc.ClosestHitShaderPath),
+    // ── Stages: one per shader. Groups refer to them by index into this array ──
+    //   [0] raygen, [1 .. missCount] miss shaders, then closest hit, then (optionally) any hit
+    std::vector<VkPipelineShaderStageCreateInfo> stages;
+    auto addStage = [&](VkShaderStageFlagBits InStage, const std::string& InPath)
+    {
+        VkPipelineShaderStageCreateInfo stage{ VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
+        stage.stage  = InStage;
+        stage.module = CreateShaderModule(_Device, InPath);
+        stage.pName  = "main";
+        stages.push_back(stage);
+        return static_cast<uint32_t>(stages.size() - 1);
     };
-    const VkShaderStageFlagBits stageBits[kGroupCount] = { VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_SHADER_STAGE_MISS_BIT_KHR, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR };
 
-    VkPipelineShaderStageCreateInfo stages[kGroupCount]{};
-    for (uint32_t i = 0; i < kGroupCount; i++)
-    {
-        stages[i]        = { VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO };
-        stages[i].stage  = stageBits[i];
-        stages[i].module = modules[i];
-        stages[i].pName  = "main";
-    }
-
-    // ── Groups: what the SBT will hold a handle for ──
+    // ── Groups: what the SBT holds a handle for, in this order: raygen, each miss, the hit group ──
     //   GENERAL group:       exactly one raygen, miss or callable shader (generalShader)
-    //   TRIANGLES hit group: what runs when a ray hits a triangle. closestHit (nearest hit only), anyHit (every
-    //                        candidate hit, e.g. for alpha testing), intersection must stay unused for triangles.
-    // Every field that doesn't apply must be VK_SHADER_UNUSED_KHR.
-    VkRayTracingShaderGroupCreateInfoKHR groups[kGroupCount]{};
-    for (auto& group : groups)
-    {
-        group                    = { VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR };
-        group.generalShader      = VK_SHADER_UNUSED_KHR;
-        group.closestHitShader   = VK_SHADER_UNUSED_KHR;
-        group.anyHitShader       = VK_SHADER_UNUSED_KHR;
-        group.intersectionShader = VK_SHADER_UNUSED_KHR;
-    }
-    groups[kRaygenGroup].type          = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
-    groups[kRaygenGroup].generalShader = kRaygenGroup;
-    groups[kMissGroup].type            = VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR;
-    groups[kMissGroup].generalShader   = kMissGroup;
-    groups[kHitGroup].type             = VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR;
-    groups[kHitGroup].closestHitShader = kHitGroup;
+    //   TRIANGLES hit group: closestHit (nearest accepted hit) and/or anyHit (every candidate on non-opaque
+    //                        geometry); intersection must stay unused for triangles.
+    std::vector<VkRayTracingShaderGroupCreateInfoKHR> groups;
 
-    // Recursion depth 1: only raygen calls traceRayEXT. Hit/miss shaders just report back, and any bouncing
-    // happens as a loop in raygen, so we never depend on the GPU's recursion limit (the spec only guarantees 1).
+    auto raygenGroup          = EmptyGroup(VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR);
+    raygenGroup.generalShader = addStage(VK_SHADER_STAGE_RAYGEN_BIT_KHR, InDesc.RaygenShaderPath);
+    groups.push_back(raygenGroup);
+
+    for (const std::string& missPath : InDesc.MissShaderPaths)
+    {
+        auto missGroup          = EmptyGroup(VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR);
+        missGroup.generalShader = addStage(VK_SHADER_STAGE_MISS_BIT_KHR, missPath);
+        groups.push_back(missGroup);
+    }
+
+    auto hitGroup             = EmptyGroup(VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR);
+    hitGroup.closestHitShader = addStage(VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, InDesc.ClosestHitShaderPath);
+    if (!InDesc.AnyHitShaderPath.empty())
+    {
+        hitGroup.anyHitShader = addStage(VK_SHADER_STAGE_ANY_HIT_BIT_KHR, InDesc.AnyHitShaderPath);
+    }
+    groups.push_back(hitGroup);
+
+    // Recursion depth 1: only raygen calls traceRayEXT. Hit/miss shaders just report back, and bouncing happens
+    // as a loop in raygen, so we never depend on the GPU's recursion limit (the spec only guarantees 1).
     ENSURE(_RT.PipelineProperties.maxRayRecursionDepth >= 1, "GPU reports a ray recursion depth of 0.");
 
     VkRayTracingPipelineCreateInfoKHR pipelineInfo{ VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR };
-    pipelineInfo.stageCount                   = kGroupCount;
-    pipelineInfo.pStages                      = stages;
-    pipelineInfo.groupCount                   = kGroupCount;
-    pipelineInfo.pGroups                      = groups;
+    pipelineInfo.stageCount                   = static_cast<uint32_t>(stages.size());
+    pipelineInfo.pStages                      = stages.data();
+    pipelineInfo.groupCount                   = static_cast<uint32_t>(groups.size());
+    pipelineInfo.pGroups                      = groups.data();
     pipelineInfo.maxPipelineRayRecursionDepth = 1;
     pipelineInfo.layout                       = _Layout;
     ENSURE(
         _RT.Fn.vkCreateRayTracingPipelinesKHR(_Device, VK_NULL_HANDLE, VK_NULL_HANDLE, 1, &pipelineInfo, nullptr, &_Pipeline) == VK_SUCCESS,
         "Failed to create ray tracing pipeline.");
 
-    for (VkShaderModule shaderModule : modules)
+    for (const auto& stage : stages)
     {
-        vkDestroyShaderModule(_Device, shaderModule, nullptr); // the pipeline holds its own compiled copy
+        vkDestroyShaderModule(_Device, stage.module, nullptr); // the pipeline holds its own compiled copy
     }
 
-    CreateShaderBindingTable();
+    CreateShaderBindingTable(static_cast<uint32_t>(InDesc.MissShaderPaths.size()));
 }
 
 RayTracingPipeline::~RayTracingPipeline()
@@ -126,14 +130,14 @@ RayTracingPipeline::~RayTracingPipeline()
     vkDestroyPipelineLayout(_Device, _Layout, nullptr);
 }
 
-void RayTracingPipeline::CreateShaderBindingTable()
+void RayTracingPipeline::CreateShaderBindingTable(uint32_t InMissCount)
 {
     // A group *handle* is an opaque blob (shaderGroupHandleSize bytes) the driver uses to identify the group's
     // shaders. The SBT is just those handles copied into a GPU buffer, laid out in regions the GPU indexes:
     //
-    //   base ─┬─ raygen region: 1 record     (region size must equal its stride)
-    //         ├─ miss region:   1 record     (missIndex in traceRayEXT picks the record)
-    //         └─ hit region:    1 record     (instance SBT offset + sbtRecordOffset + geometryIndex * sbtRecordStride)
+    //   base ─┬─ raygen region: 1 record            (region size must equal its stride)
+    //         ├─ miss region:   InMissCount records (traceRayEXT's missIndex picks one)
+    //         └─ hit region:    1 record            (instance SBT offset + sbtRecordOffset + geometryIndex * sbtRecordStride)
     //
     // Alignment rules, all from the properties (values on an RTX 4090 in brackets):
     //   shaderGroupHandleSize      [32] bytes per handle
@@ -144,31 +148,39 @@ void RayTracingPipeline::CreateShaderBindingTable()
     const uint32_t     handleSize    = props.shaderGroupHandleSize;
     const VkDeviceSize recordStride  = AlignUp(handleSize, props.shaderGroupHandleAlignment);
     const VkDeviceSize baseAlignment = props.shaderGroupBaseAlignment;
+    const uint32_t     groupCount    = 1 + InMissCount + 1; // raygen, misses, hit group (same order as the groups)
 
     // Each region's size is rounded up to the base alignment, so the next region starts aligned too.
     _RaygenRegion.stride = AlignUp(recordStride, baseAlignment); // raygen: size must equal stride
     _RaygenRegion.size   = _RaygenRegion.stride;
     _MissRegion.stride   = recordStride;
-    _MissRegion.size     = AlignUp(1 * recordStride, baseAlignment);
+    _MissRegion.size     = AlignUp(InMissCount * recordStride, baseAlignment);
     _HitRegion.stride    = recordStride;
     _HitRegion.size      = AlignUp(1 * recordStride, baseAlignment);
 
     // The handles, tightly packed in group order: handleSize bytes each.
-    std::vector<uint8_t> handles(kGroupCount * handleSize);
+    std::vector<uint8_t> handles(groupCount * handleSize);
     ENSURE(
-        _RT.Fn.vkGetRayTracingShaderGroupHandlesKHR(_Device, _Pipeline, 0, kGroupCount, handles.size(), handles.data()) == VK_SUCCESS,
+        _RT.Fn.vkGetRayTracingShaderGroupHandlesKHR(_Device, _Pipeline, 0, groupCount, handles.size(), handles.data()) == VK_SUCCESS,
         "Failed to get ray tracing shader group handles.");
+    auto handle = [&](uint32_t InGroup) { return handles.data() + InGroup * handleSize; };
 
     // Lay the table out on the CPU, then copy it into the buffer.
-    const VkDeviceSize   tableSize = _RaygenRegion.size + _MissRegion.size + _HitRegion.size;
+    const VkDeviceSize   missStart = _RaygenRegion.size;
+    const VkDeviceSize   hitStart  = _RaygenRegion.size + _MissRegion.size;
+    const VkDeviceSize   tableSize = hitStart + _HitRegion.size;
     std::vector<uint8_t> table(tableSize, 0);
-    std::memcpy(table.data(), handles.data() + kRaygenGroup * handleSize, handleSize);
-    std::memcpy(table.data() + _RaygenRegion.size, handles.data() + kMissGroup * handleSize, handleSize);
-    std::memcpy(table.data() + _RaygenRegion.size + _MissRegion.size, handles.data() + kHitGroup * handleSize, handleSize);
+
+    std::memcpy(table.data(), handle(0), handleSize);
+    for (uint32_t miss = 0; miss < InMissCount; miss++)
+    {
+        std::memcpy(table.data() + missStart + miss * recordStride, handle(1 + miss), handleSize);
+    }
+    std::memcpy(table.data() + hitStart, handle(1 + InMissCount), handleSize);
 
     // Region addresses must be base-aligned, and a buffer's own address isn't guaranteed to be: allocate one
     // alignment's worth extra and start the table at the first aligned address inside it.
-    // Host-visible: it's written once from the CPU and is tiny; the GPU reads a handle per raygen/miss/hit.
+    // Host-visible: it's written once from the CPU and is tiny.
     _SBT = make_u<Buffer>(
         tableSize + baseAlignment,
         VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
@@ -178,8 +190,8 @@ void RayTracingPipeline::CreateShaderBindingTable()
     _SBT->Write(table.data(), tableSize, tableAddress - _SBT->GetDeviceAddress());
 
     _RaygenRegion.deviceAddress = tableAddress;
-    _MissRegion.deviceAddress   = tableAddress + _RaygenRegion.size;
-    _HitRegion.deviceAddress    = tableAddress + _RaygenRegion.size + _MissRegion.size;
+    _MissRegion.deviceAddress   = tableAddress + missStart;
+    _HitRegion.deviceAddress    = tableAddress + hitStart;
 }
 
 void RayTracingPipeline::Bind(VkCommandBuffer InCmd) const

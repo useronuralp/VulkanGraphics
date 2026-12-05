@@ -58,6 +58,12 @@ DeviceRequirements ResolveDeviceRequirementsFor(RendererType InRendererType)
             features.Core.features.samplerAnisotropy             = VK_TRUE; // material texture sampling (later parts)
             features.Core.features.shaderInt64                   = VK_TRUE; // uint64_t GPU addresses in hit shaders (GL_EXT_buffer_reference)
             features.Vulkan12.bufferDeviceAddress                = VK_TRUE; // AS inputs, scratch, SBT are all passed as raw GPU addresses
+            // Bindless scene textures: one array of every material texture, indexed per hit by a value from the
+            // geometry table. Unsized in GLSL (runtime array), indexed with a value that differs between neighbouring
+            // rays (non-uniform), and only partly filled (partially bound: entries past the scene's count stay unwritten).
+            features.Vulkan12.runtimeDescriptorArray                    = VK_TRUE;
+            features.Vulkan12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
+            features.Vulkan12.descriptorBindingPartiallyBound           = VK_TRUE;
             features.AccelerationStructure.accelerationStructure = VK_TRUE;
             features.RayTracingPipeline.rayTracingPipeline       = VK_TRUE;
             return requirements;

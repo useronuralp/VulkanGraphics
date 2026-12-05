@@ -3,109 +3,294 @@
 #extension GL_GOOGLE_include_directive : require
 
 #include "ptSceneCommon.glsl"
+#include "ptBRDF.glsl"
 
 // =================================================================================================
-// Scene ray generation: one invocation per pixel of the vkCmdTraceRaysKHR grid. Builds a camera ray, traces it
-// against the TLAS, and turns what comes back into a debug colour. Accumulates over frames exactly like the
-// Cornell compute shader, so the jitter gives anti-aliasing for free.
+// Scene path tracer: one invocation per pixel of the vkCmdTraceRaysKHR grid, one path per pixel per frame,
+// blended into the running average in the output image (same accumulation as ptCornell.comp).
+//
+// Light sources, each found two ways and combined with multiple importance sampling (MIS):
+//   sky: environment light, reaches the scene through openings (Sponza's roof)
+//   sun: a small bright disc in the sky (default: the real sun's 0.53 degrees)
+//   1. light sampling, "next event estimation": at every bounce, pick a direction towards the light and fire a
+//      shadow ray to check it's unblocked. Finds small lights reliably from rough surfaces.
+//   2. BRDF sampling: follow the bounce, and if the ray escapes, count whatever light it escaped into. Finds
+//      lights reliably from shiny surfaces, whose reflection only sees a tiny cone of directions.
+//   Each alone leaves fireflies where the other is the good strategy; MIS weights let each take over where it's
+//   strong. Emissive surfaces are only found by BRDF sampling (no direct sampling for them yet).
+//
+// Debug views stop at the first hit and show one of its properties instead.
 // =================================================================================================
 
 layout(set = 0, binding = 0, rgba32f) uniform image2D uOutput;
 layout(set = 0, binding = 1) uniform accelerationStructureEXT uScene;
 
-// Same block as ptCornell.comp, plus viewMode where that one has padding0. Must match TracePushConstants.
+// Must match TracePushConstants in PathTracer.h. The first 96 bytes are the same as ptCornell.comp's block.
 layout(push_constant) uniform TraceParams
 {
-    mat4 cameraToWorld; // inverse view: columns 0-2 = camera axes, column 3 = camera position
-    vec2 tanHalfFov;    // half-extent of the image plane at distance 1 (x = horizontal, y = vertical)
-    uint frameIndex;    // never resets: seeds the random numbers
-    uint sampleCount;   // samples already averaged into the image; 0 = overwrite
-    uint maxBounces;    // unused here (no bouncing yet)
-    uint viewMode;      // 1 = mesh IDs, 2 = geometric normals (see VulkanPathTracer::ViewMode)
-    uint padding1;
-    uint padding2;
+    mat4  cameraToWorld; // inverse view: columns 0-2 = camera axes, column 3 = camera position
+    vec2  tanHalfFov;    // half-extent of the image plane at distance 1 (x = horizontal, y = vertical)
+    uint  frameIndex;    // never resets: seeds the random numbers
+    uint  sampleCount;   // samples already averaged into the image; 0 = overwrite
+    uint  maxBounces;    // scattering events per path
+    uint  viewMode;      // VulkanPathTracer::ViewMode
+    float skyIntensity;  // multiplier on SkyRadiance
+    float fireflyClamp;  // max luminance of one path's result; 0 = off (unbiased)
+    vec4  sunDirection;  // xyz: unit vector towards the sun; w: cos(angular radius)
+    vec4  sunIrradiance; // rgb: irradiance on a surface facing the sun (colour * intensity), 0 = no sun;
+                         // w: solid angle of the sun's disc in steradians, 0 = a point-like (delta) sun
+    float indirectMinRoughness; // roughness floor after the first bounce (path regularisation), 0 = off
+    uint  padding0;
+    uint  padding1;
+    uint  padding2;
 } pc;
 
-const uint VIEW_MESH_IDS = 1u;
-const uint VIEW_NORMALS  = 2u;
+// Must match VulkanPathTracer::ViewMode.
+const uint VIEW_PATH_TRACED       = 1u;
+const uint VIEW_BASE_COLOR        = 2u;
+const uint VIEW_SHADING_NORMALS   = 3u;
+const uint VIEW_GEOMETRIC_NORMALS = 4u;
+const uint VIEW_ROUGH_METAL       = 5u;
+const uint VIEW_MESH_IDS          = 6u;
 
-// Written by whichever hit or miss shader runs for the ray.
-layout(location = 0) rayPayloadEXT HitInfo payload;
+// Bounce and shadow rays start this far off the surface along its true normal, so they can't re-hit the triangle
+// they're leaving because of floating-point error. Scene units: Sponza is about 30 units across.
+const float RAY_OFFSET = 5e-4;
+const float RAY_TMAX   = 1e4;
 
-uint PCGHash(uint v)
+layout(location = PAYLOAD_SURFACE) rayPayloadEXT HitInfo payload;
+layout(location = PAYLOAD_SHADOW) rayPayloadEXT uint shadowVisible;
+
+// traceRayEXT(scene, rayFlags, cullMask, sbtRecordOffset, sbtRecordStride, missIndex, origin, tMin, direction,
+//             tMax, payload location)
+//   cullMask 0xFF:          ANDed with each instance's 8-bit mask; an instance is only hit if the result is non-zero
+//   sbtRecordOffset/Stride: hit record = instance SBT offset + sbtRecordOffset + geometryIndex * sbtRecordStride.
+//                           All zero, so every mesh uses hit record 0 (closest hit + any hit).
+//   missIndex:              which miss record runs if nothing is hit
+// No gl_RayFlagsOpaqueEXT: that would skip the any-hit shader, and with it the alpha testing.
+void TraceSurface(vec3 origin, vec3 direction, float tMin)
 {
-    uint state = v * 747796405u + 2891336453u;
-    uint word  = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
-    return (word >> 22u) ^ word;
+    payload.hitT = -2.0; // sentinel: both the closest-hit and miss shaders overwrite it
+    traceRayEXT(uScene, gl_RayFlagsNoneEXT, 0xFF, 0, 0, MISS_SURFACE, origin, tMin, direction, RAY_TMAX, PAYLOAD_SURFACE);
 }
 
-float Random(inout uint rng)
+// Is direction unblocked from origin all the way out of the scene?
+//   TerminateOnFirstHit: any blocker answers the question, so don't search for the nearest one
+//   SkipClosestHitShader: we don't need to know what the blocker is
+// Any-hit still runs, so alpha-tested leaves let light through their transparent parts.
+bool TraceShadow(vec3 origin, vec3 direction)
 {
-    rng = PCGHash(rng);
-    return float(rng >> 8) * (1.0 / 16777216.0);
+    shadowVisible = 0u;
+    traceRayEXT(
+        uScene,
+        gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsSkipClosestHitShaderEXT,
+        0xFF, 0, 0, MISS_SHADOW, origin, 0.0, direction, RAY_TMAX, PAYLOAD_SHADOW);
+    return shadowVisible == 1u;
 }
 
-// A stable, distinct-looking colour per ID.
+vec3 Sky(vec3 direction)
+{
+    return SkyRadiance(direction) * pc.skyIntensity;
+}
+
+// Probability density of the sky light-sampling strategy (cosine-weighted around N) picking L.
+float SkyLightPdf(vec3 N, vec3 L)
+{
+    return max(dot(N, L), 0.0) / PI;
+}
+
+// The sun as a disc of uniform radiance: irradiance E spread over solid angle omega gives radiance E / omega, and
+// sampling the disc uniformly has pdf 1 / omega. A zero-size sun is a delta light: only light sampling can find it.
+bool  SunIsDelta()   { return pc.sunIrradiance.w <= 0.0; }
+float SunLightPdf()  { return 1.0 / pc.sunIrradiance.w; }
+vec3  SunRadiance()  { return pc.sunIrradiance.rgb / pc.sunIrradiance.w; }
+bool  InsideSunDisc(vec3 direction) { return dot(direction, pc.sunDirection.xyz) >= pc.sunDirection.w; }
+
 vec3 IdColor(uint id)
 {
     uint h = PCGHash(id + 1u);
     return vec3(h & 255u, (h >> 8) & 255u, (h >> 16) & 255u) / 255.0;
 }
 
+vec3 DebugColor(vec3 direction)
+{
+    if (payload.hitT < 0.0)
+    {
+        return SkyRadiance(direction);
+    }
+    switch (pc.viewMode)
+    {
+        case VIEW_MESH_IDS:          return IdColor(payload.geometryRecord);
+        case VIEW_GEOMETRIC_NORMALS: return payload.geometricNormal * 0.5 + 0.5;
+        case VIEW_SHADING_NORMALS:   return payload.shadingNormal * 0.5 + 0.5;
+        case VIEW_BASE_COLOR:        return payload.baseColor;
+        case VIEW_ROUGH_METAL:       return vec3(0.0, payload.roughness, payload.metallic); // glTF packing: G, B
+        default:                     return vec3(1.0, 0.0, 1.0);
+    }
+}
+
 void main()
 {
-    // gl_LaunchIDEXT is this invocation's cell in the width x height grid we passed to vkCmdTraceRaysKHR. The
-    // grid is exactly the image size, so unlike the compute version there's no out-of-bounds edge to skip.
+    // gl_LaunchIDEXT is this invocation's cell in the width x height grid passed to vkCmdTraceRaysKHR. The grid is
+    // exactly the image size, so there's no out-of-bounds edge to skip.
     ivec2 pixel = ivec2(gl_LaunchIDEXT.xy);
     ivec2 size  = ivec2(gl_LaunchSizeEXT.xy);
+    uint  rng   = PCGHash(uint(pixel.x) + PCGHash(uint(pixel.y) + PCGHash(pc.frameIndex)));
 
-    uint rng    = PCGHash(uint(pixel.x) + PCGHash(uint(pixel.y) + PCGHash(pc.frameIndex)));
-    vec2 jitter = vec2(Random(rng), Random(rng));
-    vec2 uv     = (vec2(pixel) + jitter) / vec2(size);
-    vec2 ndc    = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); // +y up: image row 0 is the top of the screen
-
+    // ── Camera ray through a random point of the pixel (accumulating jittered samples = anti-aliasing) ──
+    vec2 jitter    = Random2(rng);
+    vec2 uv        = (vec2(pixel) + jitter) / vec2(size);
+    vec2 ndc       = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0); // +y up: image row 0 is the top of the screen
     vec3 dirCamera = normalize(vec3(ndc * pc.tanHalfFov, -1.0));
     vec3 origin    = pc.cameraToWorld[3].xyz;
     vec3 direction = normalize(mat3(pc.cameraToWorld) * dirCamera);
 
-    // traceRayEXT(scene, rayFlags, cullMask, sbtRecordOffset, sbtRecordStride, missIndex,
-    //             origin, tMin, direction, tMax, payload location)
-    //   gl_RayFlagsOpaqueEXT: treat everything as opaque (skip any-hit shaders); the BLAS geometries are OPAQUE too
-    //   cullMask 0xFF:        ANDed with each instance's 8-bit mask; an instance is only hit if the result is non-zero
-    //   sbtRecordOffset 0, sbtRecordStride 0:
-    //                         hit record = instance SBT offset + sbtRecordOffset + geometryIndex * sbtRecordStride.
-    //                         All zero, so every mesh uses hit record 0 (our one closest-hit shader). A non-zero
-    //                         stride is how you'd give each mesh its own hit shader.
-    //   missIndex 0:          the one miss record
-    //   tMin / tMax:          the ray only counts hits in this distance range
-    // Sentinel: every ray should run exactly one of miss / closest-hit, and both overwrite hitT. If it's still
-    // -2 afterwards, neither ran (e.g. a broken SBT), and we show magenta rather than a plausible-looking colour.
-    payload.hitT = -2.0;
-    traceRayEXT(uScene, gl_RayFlagsOpaqueEXT, 0xFF, 0, 0, 0, origin, 1e-3, direction, 1e4, 0);
+    vec3 radiance = vec3(0.0);
+    // Product of f * cos / pdf over the bounces so far: what fraction of light arriving at the current vertex
+    // makes it back to the camera along this path (see ptCornell.comp).
+    vec3 accumulatedReflectance = vec3(1.0);
 
-    vec3 color;
-    if (payload.hitT == -2.0)
+    // Needed when a bounce ray escapes to the sky, to MIS-weight it against the sky light sample taken at the
+    // vertex it left from.
+    float previousBrdfPdf       = 0.0;
+    vec3  previousShadingNormal = vec3(0.0, 1.0, 0.0);
+
+    for (uint depth = 0u;; depth++)
     {
-        color = vec3(1.0, 0.0, 1.0);
-    }
-    else if (payload.hitT < 0.0)
-    {
-        color = mix(vec3(0.05, 0.05, 0.08), vec3(0.35, 0.45, 0.65), clamp(direction.y * 0.5 + 0.5, 0.0, 1.0)); // sky
-    }
-    else if (pc.viewMode == VIEW_NORMALS)
-    {
-        color = payload.normal * 0.5 + 0.5; // [-1, 1] -> [0, 1]
-    }
-    else
-    {
-        color = IdColor(payload.geometryRecord);
+        // Camera rays may start inside geometry near the lens; bounce rays start offset off their surface.
+        TraceSurface(origin, direction, depth == 0u ? 1e-3 : 0.0);
+
+        if (payload.hitT == -2.0)
+        {
+            radiance = vec3(1.0, 0.0, 1.0); // neither hit nor miss ran: broken SBT
+            break;
+        }
+        if (pc.viewMode != VIEW_PATH_TRACED)
+        {
+            radiance = DebugColor(direction);
+            break;
+        }
+
+        // ── Escaped: sky (and maybe the sun) found by BRDF sampling ──
+        // The camera ray has no previous vertex, so no competing light sample: full weight.
+        if (payload.hitT < 0.0)
+        {
+            float skyWeight = depth == 0u ? 1.0 : PowerHeuristic(previousBrdfPdf, SkyLightPdf(previousShadingNormal, direction));
+            radiance += accumulatedReflectance * Sky(direction) * skyWeight;
+
+            if (!SunIsDelta() && InsideSunDisc(direction))
+            {
+                float sunWeight = depth == 0u ? 1.0 : PowerHeuristic(previousBrdfPdf, SunLightPdf());
+                radiance += accumulatedReflectance * SunRadiance() * sunWeight;
+            }
+            break;
+        }
+
+        // ── Hit: emitted light (only found by BRDF sampling, so full weight) ──
+        radiance += accumulatedReflectance * payload.emission;
+        if (depth >= pc.maxBounces)
+        {
+            break; // no scattering budget left
+        }
+
+        // Copy what we need: the shadow rays below reuse the trace machinery, and the next bounce overwrites payload.
+        vec3     hitPoint        = origin + direction * payload.hitT;
+        vec3     V               = -direction;
+        vec3     geometricNormal = payload.geometricNormal;
+        // A normal-mapped shading normal can tilt away from the viewer; fall back to the true normal if so.
+        vec3     N               = dot(payload.shadingNormal, V) > 1e-4 ? payload.shadingNormal : geometricNormal;
+        Material material        = Material(payload.baseColor, payload.metallic, payload.roughness);
+        // Path regularisation: surfaces reached after a bounce get a roughness floor (see PathTracer.h).
+        if (depth > 0u)
+        {
+            material.roughness = max(material.roughness, pc.indirectMinRoughness);
+        }
+        vec3     surfaceOrigin   = hitPoint + geometricNormal * RAY_OFFSET;
+
+        // ── Next event estimation: the sun, MIS-weighted against BRDF sampling ──
+        // Estimate f * Li * cos / pdf, with Li = E / omega and pdf = 1 / omega: the omegas cancel to f * E * cos.
+        // Sampling across the disc (rather than its centre) is also what gives shadows soft edges.
+        if (Luminance(pc.sunIrradiance.rgb) > 0.0)
+        {
+            vec3 L = SampleCone(pc.sunDirection.xyz, pc.sunDirection.w, Random2(rng));
+            if (dot(geometricNormal, L) > 0.0 && dot(N, L) > 0.0 && TraceShadow(surfaceOrigin, L))
+            {
+                float weight = SunIsDelta() ? 1.0 : PowerHeuristic(SunLightPdf(), PdfBRDF(material, N, V, L));
+                radiance += accumulatedReflectance * EvalBRDF(material, N, V, L) * dot(N, L) * pc.sunIrradiance.rgb * weight;
+            }
+        }
+
+        // ── Next event estimation: the sky, MIS-weighted against BRDF sampling ──
+        // Monte Carlo estimate of light from one sampled direction: f * Li * cos / pdf.
+        if (pc.skyIntensity > 0.0)
+        {
+            vec3  L        = SampleCosineHemisphere(N, Random2(rng));
+            float lightPdf = SkyLightPdf(N, L);
+            if (lightPdf > 0.0 && dot(geometricNormal, L) > 0.0)
+            {
+                vec3 f = EvalBRDF(material, N, V, L);
+                if (Luminance(f) > 0.0 && TraceShadow(surfaceOrigin, L))
+                {
+                    float weight = PowerHeuristic(lightPdf, PdfBRDF(material, N, V, L));
+                    radiance += accumulatedReflectance * f * dot(N, L) * Sky(L) * weight / lightPdf;
+                }
+            }
+        }
+
+        // ── Continue the path: sample the BRDF for the next direction ──
+        vec3 L;
+        if (!SampleBRDF(material, N, V, rng, L) || dot(geometricNormal, L) <= 0.0)
+        {
+            break; // sampled below the surface: the path ends (that energy is absorbed)
+        }
+        float pdf = PdfBRDF(material, N, V, L);
+        if (pdf <= 0.0)
+        {
+            break;
+        }
+        accumulatedReflectance *= EvalBRDF(material, N, V, L) * dot(N, L) / pdf;
+
+        previousBrdfPdf       = pdf;
+        previousShadingNormal = N;
+        origin                = surfaceOrigin;
+        direction             = L;
+
+        // ── Russian roulette ──
+        // Paths that carry little light are stopped at random; survivors are scaled up by 1/p to make up for the
+        // ones stopped, so the average stays exactly the same (unbiased) while dim paths stop costing rays.
+        if (depth >= 2u)
+        {
+            float survive = clamp(max(accumulatedReflectance.r, max(accumulatedReflectance.g, accumulatedReflectance.b)), 0.05, 0.95);
+            if (Random(rng) >= survive)
+            {
+                break;
+            }
+            accumulatedReflectance /= survive;
+        }
     }
 
-    vec3 result = color;
+    // One NaN or Inf would poison this pixel's average forever, so drop it.
+    if (any(isnan(radiance)) || any(isinf(radiance)))
+    {
+        radiance = vec3(0.0);
+    }
+
+    // Optional firefly clamp: caps one path's luminance. Removes rare, very bright samples at the cost of a little
+    // energy (bias), so it's off by default.
+    if (pc.fireflyClamp > 0.0 && pc.viewMode == VIEW_PATH_TRACED)
+    {
+        float luminance = Luminance(radiance);
+        if (luminance > pc.fireflyClamp)
+        {
+            radiance *= pc.fireflyClamp / luminance;
+        }
+    }
+
+    vec3 result = radiance;
     if (pc.sampleCount > 0u)
     {
         vec3 previous = imageLoad(uOutput, pixel).rgb;
-        result        = mix(previous, color, 1.0 / float(pc.sampleCount + 1u));
+        result        = mix(previous, radiance, 1.0 / float(pc.sampleCount + 1u));
     }
     imageStore(uOutput, pixel, vec4(result, 1.0));
 }

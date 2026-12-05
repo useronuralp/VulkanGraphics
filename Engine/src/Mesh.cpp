@@ -9,9 +9,21 @@ Mesh::Mesh(
     const std::vector<uint32_t>& InIndices,
     const Ref<Image>&            InDiffuse,
     const Ref<Image>&            InNormal,
-    const Ref<Image>&            InRoughnessMetallic)
-    : _Vertices(InVertices), _Indices(InIndices), _VertexCount(InVertexCount), _Albedo(InDiffuse), _Normals(InNormal), _RoughnessMetallic(InRoughnessMetallic)
+    const Ref<Image>&            InRoughnessMetallic,
+    const MaterialParams&        InMaterialParams)
+    : _Vertices(InVertices),
+      _Indices(InIndices),
+      _VertexCount(InVertexCount),
+      _Albedo(InDiffuse),
+      _Normals(InNormal),
+      _RoughnessMetallic(InRoughnessMetallic),
+      _MaterialParams(InMaterialParams)
 {
+}
+
+const MaterialParams& Mesh::GetMaterialParams() const
+{
+    return _MaterialParams;
 }
 
 Mesh::Mesh(const float* InVertices, uint32_t InFloatCount, size_t InVertexCount, const Ref<Image>& InTexture)

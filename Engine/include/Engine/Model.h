@@ -32,6 +32,19 @@ inline LoadingFlags operator&(LoadingFlags a, LoadingFlags b)
     return static_cast<LoadingFlags>(static_cast<int>(a) & static_cast<int>(b));
 }
 
+// Where each attribute sits inside one interleaved vertex, counted in floats from the start of the vertex.
+// -1 = the attribute isn't stored. Every mesh of a model shares one layout, in this order:
+// [position][uv][normal][tangent][bitangent], each present only if its LoadingFlags bit was set.
+struct VertexLayout
+{
+    uint32_t StrideFloats    = 0;
+    int32_t  PositionOffset  = -1;
+    int32_t  UVOffset        = -1;
+    int32_t  NormalOffset    = -1;
+    int32_t  TangentOffset   = -1;
+    int32_t  BitangentOffset = -1;
+};
+
 class Model
 {
    public:
@@ -47,8 +60,8 @@ class Model
     const Unique<VertexBuffer>& GetVBO() const;
     const Unique<IndexBuffer>&  GetIBO() const;
 
-    // Bytes per vertex in the VBO. Every mesh of a model shares one interleaved layout, position first:
-    // [position][uv][normal][tangent][bitangent], each present only if its LoadingFlags bit was set.
+    const VertexLayout& GetVertexLayout() const;
+    // Bytes per vertex in the VBO (GetVertexLayout().StrideFloats * sizeof(float)).
     uint32_t GetVertexStride() const;
 
     void DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
@@ -69,8 +82,8 @@ class Model
     Unique<VertexBuffer> _VBO = nullptr;
     Unique<IndexBuffer>  _IBO = nullptr;
 
-    uint32_t    _VertexStride = 0;
-    std::string _FullPath;
+    VertexLayout _VertexLayout;
+    std::string  _FullPath;
     std::string _Directory;
 
     Ref<Image> _DefaultAlbedo;

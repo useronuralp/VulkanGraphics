@@ -4,8 +4,9 @@
 
 #include "ptSceneCommon.glsl"
 
-// Runs when a ray reaches tMax without hitting anything. Raygen decides what that means (sky colour, etc.).
-layout(location = 0) rayPayloadInEXT HitInfo payload;
+// Miss record MISS_SURFACE: a camera or bounce ray reached tMax without hitting anything. Raygen decides what
+// that means (sky radiance, debug background).
+layout(location = PAYLOAD_SURFACE) rayPayloadInEXT HitInfo payload;
 
 void main()
 {

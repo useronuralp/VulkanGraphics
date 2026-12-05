@@ -10,6 +10,9 @@ struct DescriptorBinding
     VkDescriptorType   Type;
     uint32_t           Count = 1;
     VkShaderStageFlags ShaderStage;
+    // Descriptor-indexing behaviour for this binding, e.g. PARTIALLY_BOUND: array elements the shaders never
+    // read may be left unwritten. Needs the matching Vulkan 1.2 device feature enabled.
+    VkDescriptorBindingFlags Flags = 0;
 };
 
 class DescriptorSetLayout
@@ -32,6 +35,8 @@ class DescriptorPool
     DescriptorPool() = default;
     DescriptorPool(const VkDescriptorPool& pool) : _DescriptorPool(pool) {};
     DescriptorPool(uint32_t maximumDescriptorCount, std::vector<VkDescriptorType> dscTypes);
+    // Explicit capacity per descriptor type, for when 50 of each (the constructor above) isn't the right amount.
+    DescriptorPool(uint32_t InMaxSets, const std::vector<VkDescriptorPoolSize>& InPoolSizes);
     ~DescriptorPool();
 
     const VkDescriptorPool& GetDescriptorPool() const;

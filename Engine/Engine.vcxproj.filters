@@ -362,6 +362,12 @@
     <None Include="assets\shaders\ptScene.rgen" />
     <None Include="assets\shaders\ptScene.rmiss" />
     <None Include="assets\shaders\ptSceneCommon.glsl" />
+    <None Include="assets\shaders\ptBRDF.glsl" />
+    <None Include="assets\shaders\ptScene.rahit" />
+    <None Include="assets\shaders\ptSceneGeometry.glsl" />
+    <None Include="assets\shaders\ptSceneRAHIT.spv" />
+    <None Include="assets\shaders\ptShadow.rmiss" />
+    <None Include="assets\shaders\ptShadowRMISS.spv" />
     <None Include="assets\shaders\ptSceneRCHIT.spv" />
     <None Include="assets\shaders\ptSceneRGEN.spv" />
     <None Include="assets\shaders\ptSceneRMISS.spv" />

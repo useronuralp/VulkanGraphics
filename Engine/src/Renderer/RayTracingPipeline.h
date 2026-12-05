@@ -12,10 +12,11 @@ struct RayTracingContext;
 // What the ray-tracing pipeline is made of. Designated-initialiser friendly, like ComputePipelineDesc.
 struct RayTracingPipelineDesc
 {
-    std::string                           RaygenShaderPath;     // relative to Engine/
-    std::string                           MissShaderPath;       // relative to Engine/
-    std::string                           ClosestHitShaderPath; // relative to Engine/
-    std::vector<Ref<DescriptorSetLayout>> SetLayouts;           // set = 0, 1, ... in declaration order
+    std::string              RaygenShaderPath;     // relative to Engine/
+    std::vector<std::string> MissShaderPaths;      // miss record i = the missIndex argument of traceRayEXT
+    std::string              ClosestHitShaderPath; // relative to Engine/
+    std::string              AnyHitShaderPath;     // optional ("" = none). Runs for candidate hits on non-opaque geometry.
+    std::vector<Ref<DescriptorSetLayout>> SetLayouts; // set = 0, 1, ... in declaration order
     uint32_t                              PushConstantSize   = 0;
     VkShaderStageFlags                    PushConstantStages = VK_SHADER_STAGE_RAYGEN_BIT_KHR;
 };
@@ -24,9 +25,11 @@ struct RayTracingPipelineDesc
 // RayTracingPipeline
 // -------------------------------------------------------------------------------------------------
 // A ray-tracing pipeline is a set of shaders, grouped:
-//   raygen      (general group)  runs once per pixel; builds the camera ray and calls traceRayEXT
-//   miss        (general group)  runs when a ray hits nothing
-//   closest hit (triangles hit group) runs once for the nearest triangle a ray hits
+//   raygen    (general group)      runs once per pixel; builds the camera ray and calls traceRayEXT
+//   miss      (general group each) runs when a ray hits nothing; traceRayEXT's missIndex picks which one
+//   hit group (triangles)          closest hit: runs once for the nearest accepted hit
+//                                  any hit (optional): runs for every candidate hit on non-opaque geometry
+//                                  and may reject it (alpha testing)
 // Unlike a graphics pipeline, which shader runs isn't fixed when you bind it: the GPU picks per ray, by
 // looking up the group's *handle* in the shader binding table (SBT), a buffer the app lays out itself.
 // This class creates both and records the per-frame calls.
@@ -55,7 +58,7 @@ class RayTracingPipeline
     void TraceRays(VkCommandBuffer InCmd, uint32_t InWidth, uint32_t InHeight) const;
 
    private:
-    void CreateShaderBindingTable();
+    void CreateShaderBindingTable(uint32_t InMissCount);
 
     const RayTracingContext& _RT;
     VkDevice                 _Device             = VK_NULL_HANDLE;

@@ -1,0 +1,34 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : require
+
+#include "ptSceneGeometry.glsl"
+
+// Alpha testing. Runs for every *candidate* hit on geometry that isn't marked OPAQUE in the BLAS (only meshes
+// whose material uses alpha MASK or BLEND), for surface rays and shadow rays alike. Rejecting the candidate makes
+// the ray carry on as if the triangle weren't there, which is how a leaf texture's transparent parts let light
+// and rays through. No payload: shadow and surface rays carry different ones, and this shader needs neither.
+
+hitAttributeEXT vec2 attributes;
+
+void main()
+{
+    GeometryRecord geometry = uGeometry.records[CurrentRecordIndex()];
+    if (geometry.uvOffset < 0)
+    {
+        return; // no UVs, nothing to test against: accept
+    }
+
+    uvec3 triangle = TriangleIndices(geometry, gl_PrimitiveID);
+    vec3  weights  = Barycentrics(attributes);
+    vec2  uv       = weights.x * VertexVec2(geometry, triangle.x, geometry.uvOffset) +
+                     weights.y * VertexVec2(geometry, triangle.y, geometry.uvOffset) +
+                     weights.z * VertexVec2(geometry, triangle.z, geometry.uvOffset);
+
+    // glTF MASK: visible where alpha >= cutoff. BLEND is treated the same way (cutoff 0.5) for now.
+    float alpha = SampleTexture(geometry.baseColorTexture, uv).a * geometry.baseColorFactor.a;
+    if (alpha < geometry.alphaCutoff)
+    {
+        ignoreIntersectionEXT;
+    }
+}

@@ -11,6 +11,8 @@
 #include "EngineInternal.h"
 #include "Framebuffer.h"
 #include "Image.h"
+#include "LightObject.h"
+#include "Mesh.h"
 #include "Model.h"
 #include "PhysicalDevice.h"
 #include "Pipeline.h"
@@ -120,16 +122,27 @@ void VulkanPathTracer::Init()
     _RTContext.Init(_Context.GetDevice()->GetVKDevice(), _Context.GetPhysicalDevice()->GetVKPhysicalDevice());
     UpdateViewport_Scissor();
 
+    ENSURE(
+        _Context.GetPhysicalDevice()->GetVKProperties().limits.maxPushConstantsSize >= sizeof(TracePushConstants),
+        "The GPU's maxPushConstantsSize is smaller than the path tracer's push constants.");
+
     // Shared swapchain infrastructure from the base. InitImGui() (called right after Init) needs the render pass.
     CreateSwapchainRenderPass();
     CreateSwapchainFramebuffers();
     CreateCommandBuffers();
 
-    // Small private pool: 2 sets (output + scene); grows new descriptor types as later parts add them (textures).
+    // Private pool for exactly our 2 sets (output + scene): their descriptors, counted per type.
     _DescriptorPool = make_s<DescriptorPool>(
-        4, std::vector<VkDescriptorType>{ VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER });
+        2,
+        std::vector<VkDescriptorPoolSize>{
+            { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 }, // the output image, once in each set
+            { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1 },
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },                          // geometry table
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxSceneTextures }, // bindless material textures
+        });
 
     CreateOutputImage();
+    CreateTextureSampler();
     CreateDescriptorSets();
     UpdateOutputDescriptors();
     CreateTracePasses();
@@ -144,6 +157,18 @@ void VulkanPathTracer::SetScene(const Ref<Scene>& InScene)
 {
     VulkanRendererBase::SetScene(InScene);
 
+    // The scene's directional light becomes the sun. Like the raster renderer, its position is a point the light
+    // shines from towards the origin, so the direction *towards* the sun is the normalised position.
+    if (const Ref<LightObject> sun = _Scene->GetDirectionalLight())
+    {
+        if (glm::dot(sun->GetPosition(), sun->GetPosition()) > 0.0f)
+        {
+            _SunDirection = glm::normalize(sun->GetPosition());
+        }
+        _SunColor     = sun->GetColor();
+        _SunIntensity = sun->GetIntensity();
+    }
+
     BuildAccelerationStructures();
     ResetAccumulation();
 }
@@ -156,6 +181,21 @@ void VulkanPathTracer::BuildAccelerationStructures()
     _TLAS.reset();
     _BLASes.clear();
     _GeometryTable.reset();
+    _SceneTextures.clear();
+
+    // Bindless texture array: every distinct texture once, in first-use order. Models share their fallback
+    // textures between meshes, and meshes share material textures, so dedupe by image.
+    std::unordered_map<const Image*, uint32_t> textureIndices;
+    auto textureIndex = [&](const Ref<Image>& InImage) -> uint32_t
+    {
+        ENSURE(InImage != nullptr, "Every mesh of a path traced model needs its material textures (the loader supplies fallbacks).");
+        auto [entry, inserted] = textureIndices.try_emplace(InImage.get(), static_cast<uint32_t>(_SceneTextures.size()));
+        if (inserted)
+        {
+            _SceneTextures.push_back(InImage);
+        }
+        return entry->second;
+    };
 
     // One BLAS per unique Model: objects that share a Model become instances of the same BLAS.
     struct BuiltModel
@@ -178,6 +218,16 @@ void VulkanPathTracer::BuildAccelerationStructures()
             const uint32_t firstRecord = static_cast<uint32_t>(records.size());
             _BLASes.push_back(BuildBottomLevel(_RTContext, *model, object->GetName(), records));
             built = builtModels.emplace(model, BuiltModel{ _BLASes.back().get(), firstRecord }).first;
+
+            // BuildBottomLevel filled in everything but the texture indices, one record per mesh in mesh order.
+            const std::vector<Mesh*>& meshes = model->GetMeshes();
+            for (size_t i = 0; i < meshes.size(); i++)
+            {
+                GeometryRecord& record          = records[firstRecord + i];
+                record.BaseColorTexture         = textureIndex(meshes[i]->GetAlbedo());
+                record.NormalTexture            = textureIndex(meshes[i]->GetNormals());
+                record.MetallicRoughnessTexture = textureIndex(meshes[i]->GetRoughnessMetallic());
+            }
         }
 
         VkAccelerationStructureInstanceKHR instance{};
@@ -197,6 +247,8 @@ void VulkanPathTracer::BuildAccelerationStructures()
     }
 
     ENSURE(records.size() < (1u << 24), "Too many meshes: instanceCustomIndex only has 24 bits.");
+    ENSURE(_SceneTextures.size() <= kMaxSceneTextures, "More distinct material textures than the bindless array holds (kMaxSceneTextures).");
+    PrintInfo("Path tracer scene: " + std::to_string(records.size()) + " meshes, " + std::to_string(_SceneTextures.size()) + " material textures");
     _TLAS = BuildTopLevel(_RTContext, instances);
 
     // Read by the closest-hit shader on every hit, so it lives in device-local memory.
@@ -219,6 +271,23 @@ void VulkanPathTracer::CreateOutputImage()
     ResetAccumulation();
 }
 
+void VulkanPathTracer::CreateTextureSampler()
+{
+    // One sampler for every material texture: bilinear, tiling (glTF UVs routinely go outside 0..1). The hit
+    // shaders always read mip 0 with textureLod (ray tracing has no screen-space derivatives to pick a mip from),
+    // but the mip range is left open so a LOD scheme can be added without touching this.
+    VkSamplerCreateInfo samplerInfo{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    samplerInfo.magFilter    = VK_FILTER_LINEAR;
+    samplerInfo.minFilter    = VK_FILTER_LINEAR;
+    samplerInfo.mipmapMode   = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    samplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.minLod       = 0.0f;
+    samplerInfo.maxLod       = VK_LOD_CLAMP_NONE;
+    ENSURE(vkCreateSampler(_Context.GetDevice()->GetVKDevice(), &samplerInfo, nullptr, &_TextureSampler) == VK_SUCCESS, "Failed to create the path tracer texture sampler.");
+}
+
 void VulkanPathTracer::CreateDescriptorSets()
 {
     // Every pass touches the output image 1:1 per pixel, so it's a storage image everywhere: imageStore to
@@ -227,12 +296,16 @@ void VulkanPathTracer::CreateDescriptorSets()
         { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
     });
 
-    // Stage flags say which shaders may see each binding: raygen writes the image and traces against the TLAS,
-    // only closest-hit reads the geometry table.
-    _SceneSetLayout = make_s<DescriptorSetLayout>(std::vector<DescriptorBinding>{
+    // Stage flags say which shaders may see each binding: raygen writes the image and traces against the TLAS;
+    // the hit shaders (closest hit for materials, any hit for alpha testing) read the geometry table and textures.
+    // The texture array is sized for the worst case and PARTIALLY_BOUND: only the scene's textures get written,
+    // and the shaders only ever index those.
+    constexpr VkShaderStageFlags hitStages = VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR;
+    _SceneSetLayout                        = make_s<DescriptorSetLayout>(std::vector<DescriptorBinding>{
         { 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR },
         { 1, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR },
-        { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR },
+        { 2, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, hitStages },
+        { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxSceneTextures, hitStages, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT },
     });
 
     const VkDevice device = _Context.GetDevice()->GetVKDevice();
@@ -255,9 +328,11 @@ void VulkanPathTracer::CreateTracePasses()
         _Context,
         _RTContext,
         RayTracingPipelineDesc{
-            .RaygenShaderPath     = "assets/shaders/ptSceneRGEN.spv",
-            .MissShaderPath       = "assets/shaders/ptSceneRMISS.spv",
+            .RaygenShaderPath = "assets/shaders/ptSceneRGEN.spv",
+            // Order = traceRayEXT missIndex: MISS_SURFACE (0) and MISS_SHADOW (1) in ptSceneCommon.glsl.
+            .MissShaderPaths      = { "assets/shaders/ptSceneRMISS.spv", "assets/shaders/ptShadowRMISS.spv" },
             .ClosestHitShaderPath = "assets/shaders/ptSceneRCHIT.spv",
+            .AnyHitShaderPath     = "assets/shaders/ptSceneRAHIT.spv",
             .SetLayouts           = { _SceneSetLayout },
             .PushConstantSize     = sizeof(TracePushConstants),
             .PushConstantStages   = VK_SHADER_STAGE_RAYGEN_BIT_KHR,
@@ -312,7 +387,7 @@ void VulkanPathTracer::UpdateSceneDescriptors()
     tableInfo.offset = 0;
     tableInfo.range  = VK_WHOLE_SIZE;
 
-    VkWriteDescriptorSet writes[2]{};
+    VkWriteDescriptorSet writes[3]{};
     writes[0]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     writes[0].pNext           = &tlasInfo;
     writes[0].dstSet          = _SceneSet;
@@ -327,7 +402,25 @@ void VulkanPathTracer::UpdateSceneDescriptors()
     writes[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[1].pBufferInfo     = &tableInfo;
 
-    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), 2, writes, 0, nullptr);
+    // Bindless textures: array elements 0..N-1 of binding 3, one per scene texture. The loader leaves material
+    // textures in SHADER_READ_ONLY_OPTIMAL after uploading them.
+    std::vector<VkDescriptorImageInfo> textureInfos;
+    textureInfos.reserve(_SceneTextures.size());
+    for (const Ref<Image>& texture : _SceneTextures)
+    {
+        textureInfos.push_back(VkDescriptorImageInfo{ _TextureSampler, texture->GetImageView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
+    }
+
+    writes[2]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+    writes[2].dstSet          = _SceneSet;
+    writes[2].dstBinding      = 3;
+    writes[2].dstArrayElement = 0;
+    writes[2].descriptorCount = static_cast<uint32_t>(textureInfos.size());
+    writes[2].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[2].pImageInfo      = textureInfos.data();
+
+    const uint32_t writeCount = textureInfos.empty() ? 2u : 3u;
+    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), writeCount, writes, 0, nullptr);
 }
 
 void VulkanPathTracer::OnResize()
@@ -438,6 +531,18 @@ void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
     params.MaxBounces  = static_cast<uint32_t>(_MaxBounces);
     params.ViewMode    = static_cast<uint32_t>(_ViewMode);
 
+    // ── Lighting ──
+    // The sun's disc: half-angle r. Its solid angle 2*pi*(1 - cos r) is computed as 4*pi*sin^2(r/2) in double,
+    // because for the real sun 1 - cos r is ~1e-5, where float subtraction would lose most of the digits.
+    const double sunRadius       = glm::radians(static_cast<double>(_SunAngularDiameterDeg) * 0.5);
+    const double sunSolidAngle   = 4.0 * glm::pi<double>() * std::sin(sunRadius * 0.5) * std::sin(sunRadius * 0.5);
+    const glm::vec3 towardsSun   = glm::dot(_SunDirection, _SunDirection) > 0.0f ? glm::normalize(_SunDirection) : glm::vec3(0.0f, 1.0f, 0.0f);
+    params.SkyIntensity          = _SkyIntensity;
+    params.FireflyClamp          = _FireflyClamp;
+    params.SunDirection          = glm::vec4(towardsSun, static_cast<float>(std::cos(sunRadius)));
+    params.SunIrradiance         = glm::vec4(_SunColor * _SunIntensity, static_cast<float>(sunSolidAngle));
+    params.IndirectMinRoughness  = _IndirectMinRoughness;
+
     if (_ViewMode == ViewMode::CornellReference)
     {
         // One compute invocation per pixel, in 8x8 groups.
@@ -500,8 +605,17 @@ void VulkanPathTracer::DrawImGuiPanel()
 
     if (ImGui::CollapsingHeader("Path tracing", ImGuiTreeNodeFlags_DefaultOpen))
     {
+        // Index = ViewMode value.
         int         view    = static_cast<int>(_ViewMode);
-        const char* views[] = { "Cornell box (compute reference)", "Scene: mesh IDs (HW RT)", "Scene: geometric normals (HW RT)" };
+        const char* views[] = {
+            "Cornell box (compute reference)",
+            "Scene: path traced",
+            "Scene: base colour",
+            "Scene: shading normals",
+            "Scene: geometric normals",
+            "Scene: roughness (G) / metallic (B)",
+            "Scene: mesh IDs",
+        };
         if (ImGui::Combo("View", &view, views, IM_ARRAYSIZE(views)))
         {
             _ViewMode = static_cast<ViewMode>(view);
@@ -510,21 +624,35 @@ void VulkanPathTracer::DrawImGuiPanel()
 
         ImGui::Text("Samples per pixel: %u", _AccumulatedFrames);
 
-        if (_ViewMode == ViewMode::CornellReference)
+        // Anything that changes the image the average converges to restarts the accumulation.
+        bool changed = false;
+        if (_ViewMode == ViewMode::CornellReference || _ViewMode == ViewMode::ScenePathTraced)
         {
-            // Changing the bounce count changes the image the average converges to, so restart it.
-            if (ImGui::SliderInt("Max bounces", &_MaxBounces, 0, 16))
-            {
-                ResetAccumulation();
-            }
+            changed |= ImGui::SliderInt("Max bounces", &_MaxBounces, 0, 16);
         }
-        else
+
+        if (_ViewMode == ViewMode::ScenePathTraced)
         {
-            ImGui::Text("Scene: %u instances, %zu BLASes, %u meshes", _InstanceCount, _BLASes.size(), _GeometryCount);
+            changed |= ImGui::DragFloat("Sky intensity", &_SkyIntensity, 0.01f, 0.0f, 20.0f);
+            changed |= ImGui::DragFloat("Sun intensity", &_SunIntensity, 0.1f, 0.0f, 200.0f);
+            changed |= ImGui::ColorEdit3("Sun colour", &_SunColor.x);
+            changed |= ImGui::SliderFloat("Sun size (deg)", &_SunAngularDiameterDeg, 0.0f, 10.0f);
+            changed |= ImGui::DragFloat3("Towards sun", &_SunDirection.x, 0.01f, -1.0f, 1.0f);
+            changed |= ImGui::SliderFloat("Indirect min roughness (0 = off)", &_IndirectMinRoughness, 0.0f, 1.0f);
+            changed |= ImGui::DragFloat("Firefly clamp (0 = off)", &_FireflyClamp, 0.1f, 0.0f, 1000.0f);
+        }
+        else if (_ViewMode != ViewMode::CornellReference)
+        {
             ImGui::TextDisabled("Debug colours: set Tonemapper to None to see them unaltered.");
         }
 
-        if (ImGui::Button("Reset accumulation"))
+        if (_ViewMode != ViewMode::CornellReference)
+        {
+            ImGui::Text(
+                "Scene: %u instances, %zu BLASes, %u meshes, %zu textures", _InstanceCount, _BLASes.size(), _GeometryCount, _SceneTextures.size());
+        }
+
+        if (changed || ImGui::Button("Reset accumulation"))
         {
             ResetAccumulation();
         }
@@ -556,6 +684,9 @@ void VulkanPathTracer::Cleanup()
     _TLAS.reset();
     _BLASes.clear();
     _GeometryTable.reset();
+    _SceneTextures.clear(); // the models own the images; we only drop our references
+    vkDestroySampler(_Context.GetDevice()->GetVKDevice(), _TextureSampler, nullptr);
+    _TextureSampler = VK_NULL_HANDLE;
 
     _SceneSetLayout.reset();
     _OutputSetLayout.reset();

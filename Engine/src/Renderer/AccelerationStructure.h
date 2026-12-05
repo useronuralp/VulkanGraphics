@@ -1,6 +1,7 @@
 #pragma once
 #include "core.h"
 
+#include <cstddef>
 #include <vulkan/vulkan.h>
 
 class Buffer;
@@ -53,22 +54,41 @@ class AccelerationStructure
     VkDeviceSize               _Size          = 0;
 };
 
-// What a hit shader needs to find the vertices of the triangle it hit. One record per BLAS geometry (= per
-// Mesh). A TLAS instance's custom index is the position of its model's first record, so a hit shader finds
-// its record at gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT.
-// Layout must match GeometryRecord in ptScene.rchit (std430: two uint64 then four uints).
+// Everything a hit shader needs about the mesh it hit: where its vertices are and what its material is. One
+// record per BLAS geometry (= per Mesh). A TLAS instance's custom index is the position of its model's first
+// record, so hit shaders find theirs at gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT.
+// Layout must match GeometryRecord in ptSceneGeometry.glsl (std430; offsets in the comments).
 struct GeometryRecord
 {
-    VkDeviceAddress VertexAddress;      // this mesh's first vertex
-    VkDeviceAddress IndexAddress;       // this mesh's first index; indices count from 0 within the mesh
-    uint32_t        VertexStrideFloats; // floats per vertex. Position is always the first 3.
-    uint32_t        Padding[3];
+    // ── Geometry ──
+    VkDeviceAddress VertexAddress;      // @0   this mesh's first vertex
+    VkDeviceAddress IndexAddress;       // @8   this mesh's first index; indices count from 0 within the mesh
+    uint32_t        VertexStrideFloats; // @16  floats per vertex. Position is always the first 3.
+    int32_t         UVOffset;           // @20  float offset of the UV inside a vertex, -1 = none
+    int32_t         NormalOffset;       // @24  float offset of the normal inside a vertex, -1 = none
+    uint32_t        AlphaMode;          // @28  MaterialParams::AlphaMode; anything but Opaque gets alpha-tested
+
+    // ── Material: glTF metallic-roughness. Texture values are multiplied by the factors ──
+    glm::vec4 BaseColorFactor;          // @32
+    glm::vec4 EmissiveFactor;           // @48  rgb used
+    uint32_t  BaseColorTexture;         // @64  indices into the path tracer's scene texture array,
+    uint32_t  NormalTexture;            // @68  filled in by VulkanPathTracer (BuildBottomLevel leaves them 0)
+    uint32_t  MetallicRoughnessTexture; // @72  glTF packing: roughness in G, metallic in B
+    float     MetallicFactor;           // @76
+    float     RoughnessFactor;          // @80
+    float     AlphaCutoff;              // @84
+    uint32_t  Padding[2];               // @88
 };
-static_assert(sizeof(GeometryRecord) == 32, "Must match GeometryRecord in ptScene.rchit");
+static_assert(sizeof(GeometryRecord) == 96, "Must match GeometryRecord in ptSceneGeometry.glsl");
+static_assert(offsetof(GeometryRecord, BaseColorFactor) == 32 && offsetof(GeometryRecord, BaseColorTexture) == 64 &&
+                  offsetof(GeometryRecord, AlphaCutoff) == 84,
+              "Must match GeometryRecord in ptSceneGeometry.glsl");
 
 // Builds one BLAS with one geometry per Mesh of InModel, and appends one GeometryRecord per geometry to
 // OutRecords, in the same order. Both come out of one function so the geometry index a hit shader sees and
-// the record it looks up can't get out of step. Blocks until the GPU has finished the build.
+// the record it looks up can't get out of step. Everything but the texture indices is filled in.
+// Meshes whose material isn't opaque are left non-OPAQUE in the BLAS, so the any-hit shader alpha-tests them.
+// Blocks until the GPU has finished the build.
 Unique<AccelerationStructure> BuildBottomLevel(
     const RayTracingContext& InRT, const Model& InModel, const std::string& InDebugName, std::vector<GeometryRecord>& OutRecords);
 

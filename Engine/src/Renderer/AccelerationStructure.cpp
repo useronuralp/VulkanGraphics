@@ -132,10 +132,11 @@ Unique<AccelerationStructure> BuildBottomLevel(
 {
     const std::vector<Mesh*>& meshes = InModel.GetMeshes();
     const uint32_t            stride = InModel.GetVertexStride();
+    const VertexLayout&       layout = InModel.GetVertexLayout();
 
     ENSURE(InModel.GetIBO() != nullptr, "A BLAS needs indexed triangles; this model has no index buffer.");
     ENSURE(meshes.size() <= InRT.ASProperties.maxGeometryCount, "Model has more meshes than one BLAS can hold (maxGeometryCount).");
-    ENSURE(stride >= 3 * sizeof(float), "Vertices must start with a 3-float position.");
+    ENSURE(layout.PositionOffset == 0, "Vertices must start with a 3-float position.");
 
     // All meshes live in the model's one VBO and one IBO, so every geometry points at the same two base
     // addresses. Which part belongs to which mesh is said per geometry in its build range.
@@ -150,17 +151,21 @@ Unique<AccelerationStructure> BuildBottomLevel(
     uint32_t firstVertex      = 0; // this mesh's first vertex, counted from the start of the VBO
     uint32_t indexOffsetBytes = 0; // this mesh's first index, in bytes from the start of the IBO
     uint64_t triangleCount    = 0;
+    uint32_t alphaTestedCount = 0;
 
     for (const Mesh* mesh : meshes)
     {
-        const uint32_t vertexCount = static_cast<uint32_t>(mesh->GetVertexCount());
-        const uint32_t indexCount  = static_cast<uint32_t>(mesh->GetIndexCount());
+        const uint32_t        vertexCount = static_cast<uint32_t>(mesh->GetVertexCount());
+        const uint32_t        indexCount  = static_cast<uint32_t>(mesh->GetIndexCount());
+        const MaterialParams& material    = mesh->GetMaterialParams();
+        const bool            opaque      = material.Alpha == MaterialParams::AlphaMode::Opaque;
 
         VkAccelerationStructureGeometryKHR geometry{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
         geometry.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR;
-        // OPAQUE: never run any-hit shaders for these triangles, which lets the hardware skip them. Cost: Sponza's
-        // alpha-tested materials (leaves, chains) show up as solid quads until we add alpha testing.
-        geometry.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+        // OPAQUE: never run any-hit shaders for these triangles, which lets the hardware skip them. Alpha-tested
+        // materials (Sponza's leaves and chains) leave it off, so the any-hit shader gets to reject the
+        // transparent parts of their triangles.
+        geometry.flags = opaque ? VK_GEOMETRY_OPAQUE_BIT_KHR : 0;
 
         VkAccelerationStructureGeometryTrianglesDataKHR& triangles = geometry.geometry.triangles;
         triangles.sType                    = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR;
@@ -186,22 +191,35 @@ Unique<AccelerationStructure> BuildBottomLevel(
         // Same mesh, as the hit shader will see it: addresses pre-offset to this mesh, so its local indices
         // can be used directly.
         OutRecords.push_back(GeometryRecord{
-            .VertexAddress      = vertexBase + static_cast<VkDeviceAddress>(firstVertex) * stride,
-            .IndexAddress       = indexBase + indexOffsetBytes,
-            .VertexStrideFloats = stride / static_cast<uint32_t>(sizeof(float)),
-            .Padding            = {},
+            .VertexAddress            = vertexBase + static_cast<VkDeviceAddress>(firstVertex) * stride,
+            .IndexAddress             = indexBase + indexOffsetBytes,
+            .VertexStrideFloats       = layout.StrideFloats,
+            .UVOffset                 = layout.UVOffset,
+            .NormalOffset             = layout.NormalOffset,
+            .AlphaMode                = static_cast<uint32_t>(material.Alpha),
+            .BaseColorFactor          = material.BaseColorFactor,
+            .EmissiveFactor           = glm::vec4(material.EmissiveFactor, 0.0f),
+            .BaseColorTexture         = 0,
+            .NormalTexture            = 0,
+            .MetallicRoughnessTexture = 0,
+            .MetallicFactor           = material.MetallicFactor,
+            .RoughnessFactor          = material.RoughnessFactor,
+            .AlphaCutoff              = material.AlphaCutoff,
+            .Padding                  = {},
         });
 
         firstVertex += vertexCount;
         indexOffsetBytes += indexCount * static_cast<uint32_t>(sizeof(uint32_t));
         triangleCount += range.primitiveCount;
+        alphaTestedCount += opaque ? 0 : 1;
     }
 
     VkDeviceSize scratchSize = 0;
     auto         blas        = BuildAndWait(InRT, VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, geometries, ranges, scratchSize);
 
     PrintInfo(
-        "BLAS '" + InDebugName + "': " + std::to_string(geometries.size()) + " geometries, " + std::to_string(triangleCount) + " triangles, " +
+        "BLAS '" + InDebugName + "': " + std::to_string(geometries.size()) + " geometries (" + std::to_string(alphaTestedCount) + " alpha-tested), " +
+        std::to_string(triangleCount) + " triangles, " +
         Megabytes(blas->GetSize()) + " (build scratch " + Megabytes(scratchSize) + ")");
     return blas;
 }
