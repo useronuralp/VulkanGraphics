@@ -18,10 +18,13 @@ class VertexBuffer
     {
         return m_Buffer;
     }
+    // GPU address of the first byte. Only exists when ray tracing is enabled (see GeometryBufferUsage in Buffer.cpp).
+    VkDeviceAddress GetDeviceAddress() const;
 
    private:
-    VkBuffer           m_Buffer       = VK_NULL_HANDLE;
-    VkDeviceMemory     m_BufferMemory = VK_NULL_HANDLE;
+    VkBuffer           m_Buffer        = VK_NULL_HANDLE;
+    VkDeviceMemory     m_BufferMemory  = VK_NULL_HANDLE;
+    VkDeviceAddress    m_DeviceAddress = 0;
     std::vector<float> m_Vertices;
 };
 
@@ -38,9 +41,12 @@ class IndexBuffer
     {
         return m_Buffer;
     }
+    // GPU address of the first byte. Only exists when ray tracing is enabled (see GeometryBufferUsage in Buffer.cpp).
+    VkDeviceAddress GetDeviceAddress() const;
 
    private:
-    VkBuffer              m_Buffer       = VK_NULL_HANDLE;
-    VkDeviceMemory        m_BufferMemory = VK_NULL_HANDLE;
+    VkBuffer              m_Buffer        = VK_NULL_HANDLE;
+    VkDeviceMemory        m_BufferMemory  = VK_NULL_HANDLE;
+    VkDeviceAddress       m_DeviceAddress = 0;
     std::vector<uint32_t> m_Indices;
 };

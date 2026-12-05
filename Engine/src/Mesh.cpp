@@ -5,17 +5,19 @@
 
 Mesh::Mesh(
     const std::vector<float>&    InVertices,
+    size_t                       InVertexCount,
     const std::vector<uint32_t>& InIndices,
     const Ref<Image>&            InDiffuse,
     const Ref<Image>&            InNormal,
     const Ref<Image>&            InRoughnessMetallic)
-    : _Vertices(InVertices), _Indices(InIndices), _Albedo(InDiffuse), _Normals(InNormal), _RoughnessMetallic(InRoughnessMetallic)
+    : _Vertices(InVertices), _Indices(InIndices), _VertexCount(InVertexCount), _Albedo(InDiffuse), _Normals(InNormal), _RoughnessMetallic(InRoughnessMetallic)
 {
 }
 
-Mesh::Mesh(const float* InVertices, uint32_t InVertexCount, const Ref<Image>& InTexture) : _CubemapTexture(InTexture)
+Mesh::Mesh(const float* InVertices, uint32_t InFloatCount, size_t InVertexCount, const Ref<Image>& InTexture)
+    : _VertexCount(InVertexCount), _CubemapTexture(InTexture)
 {
-    for (uint32_t i = 0; i < InVertexCount; i++)
+    for (uint32_t i = 0; i < InFloatCount; i++)
     {
         _Vertices.push_back(InVertices[i]);
     }
@@ -40,6 +42,11 @@ const std::vector<uint32_t>& Mesh::GetIndices() const
 }
 
 size_t Mesh::GetVertexCount() const
+{
+    return _VertexCount;
+}
+
+size_t Mesh::GetFloatCount() const
 {
     return _Vertices.size();
 }

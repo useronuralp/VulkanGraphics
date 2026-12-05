@@ -8,7 +8,28 @@
 #include <assimp/scene.h>
 #include <vulkan/vulkan.h>
 
-Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath), _Flags(InFlags)
+namespace
+{
+// Must mirror the order and sizes ProcessMesh writes attributes in; ProcessMesh ENSUREs that it does.
+// NONE (-1) has every bit set, so it means "load everything" here as well, matching what ProcessMesh writes for it.
+uint32_t VertexStrideFor(LoadingFlags InFlags)
+{
+    uint32_t floats = 0;
+    if (InFlags & LOAD_VERTEX_POSITIONS)
+        floats += 3;
+    if (InFlags & LOAD_UV)
+        floats += 2;
+    if (InFlags & LOAD_NORMALS)
+        floats += 3;
+    if (InFlags & LOAD_TANGENT)
+        floats += 3;
+    if (InFlags & LOAD_BITANGENT)
+        floats += 3;
+    return floats * sizeof(float);
+}
+} // namespace
+
+Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath), _Flags(InFlags), _VertexStride(VertexStrideFor(InFlags))
 {
     _DefaultAlbedo            = make_s<Image>(std::vector{ (std::string(SOLUTION_DIR) + "Engine/assets/textures/Magenta_ERROR.png") }, VK_FORMAT_R8G8B8A8_SRGB);
     _DefaultNormal            = make_s<Image>(std::vector{ (std::string(SOLUTION_DIR) + "Engine/assets/textures/NormalMAP_ERROR.png") }, VK_FORMAT_R8G8B8A8_UNORM);
@@ -43,11 +64,11 @@ Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath
     _IBO = std::make_unique<IndexBuffer>(indicesAll);
 }
 
-Model::Model(const float* InVertices, uint32_t InVertexCount, const Ref<Image>& InTexture) : _FullPath("No path. Not loaded from a file"), _Flags(NONE)
+Model::Model(const float* InVertices, uint32_t InFloatCount, const Ref<Image>& InTexture)
+    : _Flags(NONE), _VertexStride(3 * sizeof(float)), _FullPath("No path. Not loaded from a file")
 {
-    _Meshes.emplace_back(new Mesh(InVertices, InVertexCount, InTexture));
-    _VertexSize = sizeof(float);
-    _VBO        = std::make_unique<VertexBuffer>(_Meshes[0]->GetVertices());
+    _Meshes.emplace_back(new Mesh(InVertices, InFloatCount, InFloatCount * sizeof(float) / _VertexStride, InTexture));
+    _VBO = std::make_unique<VertexBuffer>(_Meshes[0]->GetVertices());
 }
 
 Model::~Model()
@@ -87,7 +108,6 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
             vertices.push_back(InMesh->mVertices[i].x);
             vertices.push_back(InMesh->mVertices[i].y);
             vertices.push_back(InMesh->mVertices[i].z);
-            _VertexSize += sizeof(float) * 3;
         }
 
         bool dontCalcTangent = false;
@@ -104,7 +124,6 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
                 vertices.push_back(0);
                 dontCalcTangent = true;
             }
-            _VertexSize += sizeof(float) * 2;
         }
 
         if (_Flags & LOAD_NORMALS)
@@ -112,7 +131,6 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
             vertices.push_back(InMesh->mNormals[i].x);
             vertices.push_back(InMesh->mNormals[i].y);
             vertices.push_back(InMesh->mNormals[i].z);
-            _VertexSize += sizeof(float) * 3;
         }
 
         if (_Flags & LOAD_TANGENT)
@@ -129,7 +147,6 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
                 vertices.push_back(InMesh->mTangents[i].y);
                 vertices.push_back(InMesh->mTangents[i].z);
             }
-            _VertexSize += sizeof(float) * 3;
         }
 
         if (_Flags & LOAD_BITANGENT)
@@ -146,9 +163,12 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
                 vertices.push_back(InMesh->mBitangents[i].y);
                 vertices.push_back(InMesh->mBitangents[i].z);
             }
-            _VertexSize += sizeof(float) * 3;
         }
     }
+
+    // The BLAS build and DrawIndexed both step through the VBO by _VertexStride, so the attributes written above
+    // must add up to exactly that. Catches VertexStrideFor drifting from this loop if an attribute is added.
+    ENSURE(vertices.size() * sizeof(float) == size_t(InMesh->mNumVertices) * _VertexStride, "Vertex data doesn't match the model's vertex stride.");
 
     for (unsigned int i = 0; i < InMesh->mNumFaces; i++)
     {
@@ -165,7 +185,7 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
         roughnessMetallicTexture = LoadMaterialTextures(material, aiTextureType_METALNESS, _RoughnessMetallicCache);
     }
 
-    return new Mesh(vertices, indices, diffuseTexture, normalTexture, roughnessMetallicTexture);
+    return new Mesh(vertices, InMesh->mNumVertices, indices, diffuseTexture, normalTexture, roughnessMetallicTexture);
 }
 
 Ref<Image> Model::LoadMaterialTextures(aiMaterial* InMat, aiTextureType InType, std::vector<Ref<Image>>& InCache)
@@ -230,7 +250,7 @@ void Model::DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& In
         vkCmdBindIndexBuffer(InCmd, _IBO->GetVKBuffer(), indexOffset, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(InCmd, _Meshes[i]->GetIndexCount(), 1, 0, 0, 0);
 
-        vertexOffset += _Meshes[i]->GetVertexCount() * sizeof(float);
+        vertexOffset += _Meshes[i]->GetFloatCount() * sizeof(float);
         indexOffset += _Meshes[i]->GetIndexCount() * sizeof(uint32_t);
     }
 }
@@ -261,4 +281,9 @@ const Unique<VertexBuffer>& Model::GetVBO() const
 const Unique<IndexBuffer>& Model::GetIBO() const
 {
     return _IBO;
+}
+
+uint32_t Model::GetVertexStride() const
+{
+    return _VertexStride;
 }

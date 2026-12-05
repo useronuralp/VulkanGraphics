@@ -25,6 +25,13 @@ class Device
         return m_TransferQueue;
     }
 
+    // True when the device was created with the ray-tracing extensions and bufferDeviceAddress. Some buffer
+    // usage flags (GPU addresses, acceleration-structure inputs) are only legal then.
+    bool IsRayTracingEnabled() const
+    {
+        return m_RayTracingEnabled;
+    }
+
    private:
     VkQueueFamilyProperties GetQueueFamilyProps(uint64_t queueFamilyIndex);
 

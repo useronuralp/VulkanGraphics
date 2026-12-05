@@ -73,6 +73,16 @@ void Utils::CreateVKBuffer(VkDeviceSize size, VkBufferUsageFlags usage, VkMemory
     allocInfo.allocationSize  = memRequirements.size;
     allocInfo.memoryTypeIndex = FindMemoryType(memRequirements.memoryTypeBits, properties);
 
+    // A buffer created with SHADER_DEVICE_ADDRESS usage can only report its GPU address if the memory behind it
+    // was allocated with DEVICE_ADDRESS too. The usage flag always implies the allocation flag, so it's derived
+    // here instead of every caller having to remember it.
+    VkMemoryAllocateFlagsInfo allocFlags{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO };
+    allocFlags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    if (usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT)
+    {
+        allocInfo.pNext = &allocFlags;
+    }
+
     ENSURE(
         vkAllocateMemory(EngineInternal::GetContext().GetDevice()->GetVKDevice(), &allocInfo, nullptr, &bufferMemory) == VK_SUCCESS,
         "Failed to allocate vertex buffer memory!");

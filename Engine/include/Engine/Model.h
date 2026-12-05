@@ -39,12 +39,17 @@ class Model
     ~Model();
 
     Model(const std::string& InPath, LoadingFlags InFlags);
-    Model(const float* InVertices, uint32_t InVertexCount, const Ref<Image>& InTexture = nullptr);
+    // Positions only (3 floats per vertex). InFloatCount counts floats, not vertices.
+    Model(const float* InVertices, uint32_t InFloatCount, const Ref<Image>& InTexture = nullptr);
 
     const std::vector<Mesh*>&   GetMeshes() const;
     int                         GetMeshCount() const;
     const Unique<VertexBuffer>& GetVBO() const;
     const Unique<IndexBuffer>&  GetIBO() const;
+
+    // Bytes per vertex in the VBO. Every mesh of a model shares one interleaved layout, position first:
+    // [position][uv][normal][tangent][bitangent], each present only if its LoadingFlags bit was set.
+    uint32_t GetVertexStride() const;
 
     void DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
     void Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
@@ -64,7 +69,7 @@ class Model
     Unique<VertexBuffer> _VBO = nullptr;
     Unique<IndexBuffer>  _IBO = nullptr;
 
-    size_t      _VertexSize   = 0;
+    uint32_t    _VertexStride = 0;
     std::string _FullPath;
     std::string _Directory;
 
