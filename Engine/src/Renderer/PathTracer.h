@@ -31,7 +31,6 @@ class VulkanPathTracer : public VulkanRendererBase
 {
    public:
     VulkanPathTracer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera);
-    ~VulkanPathTracer() override; // out-of-line: base holds Unique<RenderPass>, which must be complete where it's destroyed
 
     // RendererInterface
     void Init() override;

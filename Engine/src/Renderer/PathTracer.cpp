@@ -78,8 +78,6 @@ VulkanPathTracer::VulkanPathTracer(VulkanContext& InContext, Ref<Swapchain> InSw
 {
 }
 
-VulkanPathTracer::~VulkanPathTracer() = default;
-
 void VulkanPathTracer::Init()
 {
     // The device enabled the RT extensions (GetDeviceRequirements); fetching their entry points is ours to do.
@@ -226,7 +224,6 @@ void VulkanPathTracer::RenderFrame(float InDeltaTime)
     _DeltaTime          = InDeltaTime;
     VkCommandBuffer cmd = _CmdBuffers[GFrameSync.CurrentBufferIndex];
 
-    // Any change to what the camera sees invalidates the running average.
     if (HasCameraMoved())
     {
         ResetAccumulation();
@@ -236,8 +233,6 @@ void VulkanPathTracer::RenderFrame(float InDeltaTime)
 
     RecordTracePass(cmd);
 
-    // Read-after-write: the display pass must see what the trace pass wrote. Unlike WAR, this needs a
-    // *memory* dependency (srcAccess = the write, dstAccess = the read) so caches get flushed/invalidated.
     ImageBarrier(
         cmd,
         _OutputImage->GetVKImage(),

@@ -58,7 +58,11 @@ bool VulkanRendererBase::BeginFrame()
         return false;
     }
 
-    ENSURE(result == VK_SUCCESS, "Failed to acquire next image.");
+    if (result != VK_SUCCESS)
+    {
+        ENSURE(false, "Failed to acquire next image.");
+        return false;
+    }
     return true;
 }
 
