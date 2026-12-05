@@ -168,6 +168,12 @@
     <ClInclude Include="src\Renderer\RayTracingPipeline.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="src\Renderer\EmissiveLights.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\Renderer\PathTracerBloom.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\Bloom.cpp">
@@ -299,6 +305,12 @@
     <ClCompile Include="src\Renderer\RayTracingPipeline.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\Renderer\EmissiveLights.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="src\Renderer\PathTracerBloom.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <None Include="assets\shaders\blurShader.frag" />
@@ -362,6 +374,12 @@
     <None Include="assets\shaders\ptScene.rgen" />
     <None Include="assets\shaders\ptScene.rmiss" />
     <None Include="assets\shaders\ptSceneCommon.glsl" />
+    <None Include="assets\shaders\ptBloomDownsample.comp" />
+    <None Include="assets\shaders\ptBloomDownsampleCOMP.spv" />
+    <None Include="assets\shaders\ptBloomUpsample.comp" />
+    <None Include="assets\shaders\ptBloomUpsampleCOMP.spv" />
+    <None Include="assets\shaders\ptSceneLights.glsl" />
+    <None Include="assets\shaders\ptSceneParams.glsl" />
     <None Include="assets\shaders\ptBRDF.glsl" />
     <None Include="assets\shaders\ptScene.rahit" />
     <None Include="assets\shaders\ptSceneGeometry.glsl" />

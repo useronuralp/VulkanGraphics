@@ -16,7 +16,18 @@ class StaticMeshObject : public SceneObject
     void       SetModel(Ref<Model> InModel);
     Ref<Model> GetModel() const;
 
+    // Makes the whole object a light source in the path tracer: every surface emits Colour * Strength (radiance),
+    // replacing whatever emission its materials have. Strength 0 (the default) = not a light. The rasterizer
+    // ignores this; its emissive objects get their colour from the emissive material instead.
+    void      SetEmission(const glm::vec3& InColor, float InStrength);
+    glm::vec3 GetEmissionColor() const;
+    float     GetEmissionStrength() const;
+    glm::vec3 GetEmission() const; // Colour * Strength
+
    private:
     Ref<Model>    _Model;
     Ref<Material> _Material;
+
+    glm::vec3 _EmissionColor{ 1.0f };
+    float     _EmissionStrength = 0.0f;
 };

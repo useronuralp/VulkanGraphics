@@ -13,12 +13,14 @@ struct HitInfo
     uint  geometryRecord;  // gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT: one per mesh
     vec3  baseColor;       // linear RGB, texture * factor
     float metallic;        // 0 = dielectric, 1 = metal
-    vec3  emission;        // emitted radiance
+    vec3  emission;        // emitted radiance (object override, else the material's)
     float roughness;       // perceptual roughness, glTF convention (GGX alpha = roughness^2)
+    float lightPdfArea;    // if emissive: probability density (per unit area) that emitter sampling picks this
+                           // point; raygen turns it into per-solid-angle for MIS. 0 = not reachable that way.
 };
 
 #define PAYLOAD_SURFACE 0 // location of the HitInfo payload
-#define PAYLOAD_SHADOW  1 // location of the shadow-ray payload: a uint, 1 = reached the sky unblocked
+#define PAYLOAD_SHADOW  1 // location of the shadow-ray payload: a uint, 1 = reached the target unblocked
 
 #define MISS_SURFACE 0 // miss record for surface rays: writes hitT = -1
 #define MISS_SHADOW  1 // miss record for shadow rays:  writes 1 to the shadow payload

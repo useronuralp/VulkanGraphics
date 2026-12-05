@@ -36,8 +36,8 @@ struct GeometryRecord
     float metallicFactor;
     float roughnessFactor;
     float alphaCutoff;
+    uint  firstTriangle; // this mesh's first triangle, counted over the whole model
     uint  padding0;
-    uint  padding1;
 };
 
 layout(set = 0, binding = 2, std430) readonly buffer GeometryTable
@@ -50,12 +50,9 @@ uGeometry;
 // reachable at once; the geometry record says which entries belong to the mesh that was hit.
 layout(set = 0, binding = 3) uniform sampler2D uTextures[];
 
-// Which mesh: the instance says where its model's records start, the geometry index says which mesh within the
-// model's BLAS.
-uint CurrentRecordIndex()
-{
-    return gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT;
-}
+// Which mesh a hit shader is running for: the instance says where its model's records start, the geometry index
+// says which mesh within the model's BLAS. (Hit shaders only: raygen has no current instance.)
+#define CURRENT_RECORD_INDEX (gl_InstanceCustomIndexEXT + gl_GeometryIndexEXT)
 
 // The three vertex indices of a triangle. gl_PrimitiveID counts triangles from the start of the geometry.
 uvec3 TriangleIndices(GeometryRecord geometry, uint primitive)

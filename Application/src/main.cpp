@@ -200,8 +200,9 @@ static Ref<Scene> CreateScene()
 
 // ── Path tracer scene ───────────────────────────────────────
 // Geometry only: no raster materials, particles, skybox cube or debug meshes. In a path tracer,
-// light comes from emissive surfaces and the environment, which we'll add as we go; the
-// directional light is kept as the "sun" for when we add explicit light sampling.
+// light comes from the sky, the sun (the directional light) and emissive surfaces: here the sword
+// and a red sphere, which are real light sources that light up their surroundings.
+// Every object can be moved, rotated, rescaled and spun from the path tracer's ImGui panel.
 static Ref<Scene> CreatePathTracerScene()
 {
     auto& engine = Engine::Get();
@@ -223,6 +224,27 @@ static Ref<Scene> CreatePathTracerScene()
     helmet->Rotate(90, glm::vec3(0, 1, 0));
     helmet->SetScale(glm::vec3(0.7f));
     scene->AddMeshObject(helmet);
+
+    // ── Emissive objects: light sources made of geometry ──
+    // Same sword as the raster scene, glowing green like it does there, but lower down so it lights the atrium.
+    auto swordModel = engine.LoadPBRModel(
+        std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
+
+    auto sword = make_s<StaticMeshObject>("Sword", swordModel);
+    sword->SetPosition(glm::vec3(-2.0f, 2.2f, 0.0f));
+    sword->Rotate(54, glm::vec3(0, 0, 1));
+    sword->Rotate(90, glm::vec3(0, 1, 0));
+    sword->SetScale(glm::vec3(0.7f));
+    sword->SetEmission(glm::vec3(0.05f, 1.0f, 0.1f), 4.0f);
+    scene->AddEmissiveObject(sword);
+
+    auto sphereModel = engine.LoadPBRModel(std::string(SOLUTION_DIR) + "Engine/assets/models/UnitSphere/unit_sphere.obj", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_UV);
+
+    auto redSphere = make_s<StaticMeshObject>("Red Sphere", sphereModel);
+    redSphere->SetPosition(glm::vec3(2.0f, 0.5f, 0.0f));
+    redSphere->SetScale(glm::vec3(0.25f));
+    redSphere->SetEmission(glm::vec3(1.0f, 0.1f, 0.05f), 15.0f);
+    scene->AddEmissiveObject(redSphere);
 
     auto sun = make_s<LightObject>("Sun", LightType::Directional);
     sun->SetPosition(glm::vec3(-10.0f, 35.0f, -22.0f));

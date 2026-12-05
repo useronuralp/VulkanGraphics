@@ -1,0 +1,45 @@
+#version 460
+
+// Bloom, up pass: adds a soft upscale of the smaller level below into this level. Done from the smallest level
+// back up to level 0, each level ends up holding its own detail plus everything wider, which is what gives the
+// glow a bright core and a long soft tail. The upscale is a 3x3 tent filter (weights 1-2-1), stretched by
+// pc.radius: wider = softer, more spread-out glow.
+
+layout(local_size_x = 8, local_size_y = 8) in; // keep in sync with ComputePipelineDesc::GroupSize
+
+layout(set = 0, binding = 0) uniform sampler2D uSource;            // the smaller level below
+layout(set = 0, binding = 1, rgba16f) uniform image2D uDestination; // this level: read, add, write back
+
+layout(push_constant) uniform UpsampleParams
+{
+    float radius; // in texels of the source level
+    float padding0;
+    float padding1;
+    float padding2;
+} pc;
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size  = imageSize(uDestination);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+    {
+        return;
+    }
+
+    vec2 uv = (vec2(pixel) + 0.5) / vec2(size);
+    vec2 d  = pc.radius / vec2(textureSize(uSource, 0));
+
+    vec3 sum = textureLod(uSource, uv + vec2(-d.x, -d.y), 0.0).rgb * 1.0;
+    sum += textureLod(uSource, uv + vec2(0.0, -d.y), 0.0).rgb * 2.0;
+    sum += textureLod(uSource, uv + vec2(d.x, -d.y), 0.0).rgb * 1.0;
+    sum += textureLod(uSource, uv + vec2(-d.x, 0.0), 0.0).rgb * 2.0;
+    sum += textureLod(uSource, uv, 0.0).rgb * 4.0;
+    sum += textureLod(uSource, uv + vec2(d.x, 0.0), 0.0).rgb * 2.0;
+    sum += textureLod(uSource, uv + vec2(-d.x, d.y), 0.0).rgb * 1.0;
+    sum += textureLod(uSource, uv + vec2(0.0, d.y), 0.0).rgb * 2.0;
+    sum += textureLod(uSource, uv + vec2(d.x, d.y), 0.0).rgb * 1.0;
+
+    vec3 current = imageLoad(uDestination, pixel).rgb;
+    imageStore(uDestination, pixel, vec4(current + sum / 16.0, 1.0));
+}

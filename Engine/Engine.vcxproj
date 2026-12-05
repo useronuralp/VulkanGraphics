@@ -175,6 +175,8 @@
     <ClInclude Include="src\Renderer\AccelerationStructure.h" />
     <ClInclude Include="src\Renderer\RayTracingContext.h" />
     <ClInclude Include="src\Renderer\RayTracingPipeline.h" />
+    <ClInclude Include="src\Renderer\EmissiveLights.h" />
+    <ClInclude Include="src\Renderer\PathTracerBloom.h" />
     <ClInclude Include="src\Bloom.h" />
     <ClInclude Include="src\Buffer.h" />
     <ClInclude Include="src\Camera.h" />
@@ -222,6 +224,8 @@
     <ClCompile Include="src\Renderer\PathTracer.cpp" />
     <ClCompile Include="src\Renderer\AccelerationStructure.cpp" />
     <ClCompile Include="src\Renderer\RayTracingPipeline.cpp" />
+    <ClCompile Include="src\Renderer\EmissiveLights.cpp" />
+    <ClCompile Include="src\Renderer\PathTracerBloom.cpp" />
     <ClCompile Include="src\Bloom.cpp" />
     <ClCompile Include="src\Buffer.cpp" />
     <ClCompile Include="src\Camera.cpp" />
@@ -312,6 +316,12 @@
     <None Include="assets\shaders\ptScene.rgen" />
     <None Include="assets\shaders\ptScene.rmiss" />
     <None Include="assets\shaders\ptSceneCommon.glsl" />
+    <None Include="assets\shaders\ptBloomDownsample.comp" />
+    <None Include="assets\shaders\ptBloomDownsampleCOMP.spv" />
+    <None Include="assets\shaders\ptBloomUpsample.comp" />
+    <None Include="assets\shaders\ptBloomUpsampleCOMP.spv" />
+    <None Include="assets\shaders\ptSceneLights.glsl" />
+    <None Include="assets\shaders\ptSceneParams.glsl" />
     <None Include="assets\shaders\ptBRDF.glsl" />
     <None Include="assets\shaders\ptScene.rahit" />
     <None Include="assets\shaders\ptSceneGeometry.glsl" />

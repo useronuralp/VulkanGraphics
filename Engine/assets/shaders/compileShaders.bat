@@ -28,4 +28,8 @@ REM Ray tracing stages need SPIR-V 1.4+, so target Vulkan 1.3 (the default targe
 ..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptScene.rchit -o ptSceneRCHIT.spv
 ..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptScene.rahit -o ptSceneRAHIT.spv
 ..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptShadow.rmiss -o ptShadowRMISS.spv
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptBloomDownsample.comp -o ptBloomDownsampleCOMP.spv
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptBloomUpsample.comp -o ptBloomUpsampleCOMP.spv
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptDisplay.vert -o ptDisplayVERT.spv
+..\..\vendor\VULKAN\1.4.328.1\Bin\glslc.exe --target-env=vulkan1.3 ptDisplay.frag -o ptDisplayFRAG.spv
 pause

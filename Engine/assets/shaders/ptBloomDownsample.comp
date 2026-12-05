@@ -1,0 +1,47 @@
+#version 460
+
+// Bloom, down pass: halves the resolution with a 13-tap filter (Jimenez 2014, "Next Generation Post Processing
+// in Call of Duty: Advanced Warfare"). Every tap lands between texels, so bilinear filtering averages 4 texels
+// per tap for free; the weights add the 13 taps up to a smooth average over a 4x4-texel area. A plain 2x2 box
+// would alias: small bright spots would flicker as they cross texel boundaries.
+
+layout(local_size_x = 8, local_size_y = 8) in; // keep in sync with ComputePipelineDesc::GroupSize
+
+layout(set = 0, binding = 0) uniform sampler2D uSource;                      // the larger level (or the emission image)
+layout(set = 0, binding = 1, rgba16f) uniform writeonly image2D uDestination; // this level, half the size
+
+void main()
+{
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size  = imageSize(uDestination);
+    if (pixel.x >= size.x || pixel.y >= size.y)
+    {
+        return;
+    }
+
+    vec2 uv    = (vec2(pixel) + 0.5) / vec2(size);  // centre of this pixel = centre of a 2x2 block in the source
+    vec2 texel = 1.0 / vec2(textureSize(uSource, 0)); // one source texel
+
+    // a - b - c
+    // - j - k -
+    // d - e - f
+    // - l - m -
+    // g - h - i
+    vec3 a = textureLod(uSource, uv + texel * vec2(-2.0, -2.0), 0.0).rgb;
+    vec3 b = textureLod(uSource, uv + texel * vec2(0.0, -2.0), 0.0).rgb;
+    vec3 c = textureLod(uSource, uv + texel * vec2(2.0, -2.0), 0.0).rgb;
+    vec3 d = textureLod(uSource, uv + texel * vec2(-2.0, 0.0), 0.0).rgb;
+    vec3 e = textureLod(uSource, uv, 0.0).rgb;
+    vec3 f = textureLod(uSource, uv + texel * vec2(2.0, 0.0), 0.0).rgb;
+    vec3 g = textureLod(uSource, uv + texel * vec2(-2.0, 2.0), 0.0).rgb;
+    vec3 h = textureLod(uSource, uv + texel * vec2(0.0, 2.0), 0.0).rgb;
+    vec3 i = textureLod(uSource, uv + texel * vec2(2.0, 2.0), 0.0).rgb;
+    vec3 j = textureLod(uSource, uv + texel * vec2(-1.0, -1.0), 0.0).rgb;
+    vec3 k = textureLod(uSource, uv + texel * vec2(1.0, -1.0), 0.0).rgb;
+    vec3 l = textureLod(uSource, uv + texel * vec2(-1.0, 1.0), 0.0).rgb;
+    vec3 m = textureLod(uSource, uv + texel * vec2(1.0, 1.0), 0.0).rgb;
+
+    // Weights: centre 0.125, inner diamond 4 x 0.125, edges 4 x 0.0625, corners 4 x 0.03125 = 1 in total.
+    vec3 result = e * 0.125 + (j + k + l + m) * 0.125 + (b + d + f + h) * 0.0625 + (a + c + g + i) * 0.03125;
+    imageStore(uDestination, pixel, vec4(result, 1.0));
+}

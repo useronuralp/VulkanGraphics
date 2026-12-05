@@ -205,7 +205,8 @@ Unique<AccelerationStructure> BuildBottomLevel(
             .MetallicFactor           = material.MetallicFactor,
             .RoughnessFactor          = material.RoughnessFactor,
             .AlphaCutoff              = material.AlphaCutoff,
-            .Padding                  = {},
+            .FirstTriangle            = static_cast<uint32_t>(triangleCount),
+            .Padding                  = 0,
         });
 
         firstVertex += vertexCount;
@@ -226,32 +227,118 @@ Unique<AccelerationStructure> BuildBottomLevel(
 
 // ── TLAS ───────────────────────────────────────────────────────────────────────────────────────────
 
-Unique<AccelerationStructure> BuildTopLevel(const RayTracingContext& InRT, const std::vector<VkAccelerationStructureInstanceKHR>& InInstances)
+namespace
 {
-    ENSURE(!InInstances.empty(), "The path tracer scene has no mesh objects to build a TLAS from.");
-    ENSURE(InInstances.size() <= InRT.ASProperties.maxInstanceCount, "More instances than one TLAS can hold (maxInstanceCount).");
-
-    // The instance list is build *input*, read from GPU memory just like vertices are for a BLAS.
-    const VkDeviceSize instanceBytes = sizeof(VkAccelerationStructureInstanceKHR) * InInstances.size();
-    Buffer             instanceBuffer(
-        instanceBytes,
-        VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
-        InInstances.data());
-    ENSURE(instanceBuffer.GetDeviceAddress() % 16 == 0, "TLAS instance data must be 16-byte aligned.");
-
+// The TLAS's single geometry: "a packed array of instances at this address". The same description is used for
+// the size query (where the address isn't read) and for every rebuild.
+VkAccelerationStructureGeometryKHR InstancesGeometry(VkDeviceAddress InInstances)
+{
     VkAccelerationStructureGeometryKHR geometry{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR };
-    geometry.geometryType                       = VK_GEOMETRY_TYPE_INSTANCES_KHR;
-    geometry.geometry.instances.sType           = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
-    geometry.geometry.instances.arrayOfPointers = VK_FALSE; // a packed array of instances, not an array of pointers to them
-    geometry.geometry.instances.data.deviceAddress = instanceBuffer.GetDeviceAddress();
+    geometry.geometryType                          = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    geometry.geometry.instances.sType              = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR;
+    geometry.geometry.instances.arrayOfPointers    = VK_FALSE; // a packed array of instances, not pointers to them
+    geometry.geometry.instances.data.deviceAddress = InInstances;
+    return geometry;
+}
+
+// A handful of instances: building is microseconds either way, so optimise for tracing.
+constexpr VkBuildAccelerationStructureFlagsKHR kTopLevelBuildFlags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR;
+} // namespace
+
+TopLevelAccelerationStructure::TopLevelAccelerationStructure(const RayTracingContext& InRT, uint32_t InMaxInstances, uint32_t InFramesInFlight)
+    : _RT(InRT), _MaxInstances(InMaxInstances)
+{
+    ENSURE(InMaxInstances > 0, "The path tracer scene has no objects to build a TLAS from.");
+    ENSURE(InMaxInstances <= InRT.ASProperties.maxInstanceCount, "More instances than one TLAS can hold (maxInstanceCount).");
+
+    // ── Size it once, for the largest instance count it will ever hold ──
+    const VkAccelerationStructureGeometryKHR    geometry = InstancesGeometry(0);
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
+    buildInfo.type          = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags         = kTopLevelBuildFlags;
+    buildInfo.mode          = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.geometryCount = 1;
+    buildInfo.pGeometries   = &geometry;
+
+    VkAccelerationStructureBuildSizesInfoKHR sizes{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR };
+    _RT.Fn.vkGetAccelerationStructureBuildSizesKHR(_RT.Device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &buildInfo, &_MaxInstances, &sizes);
+
+    _AccelerationStructure = make_u<AccelerationStructure>(_RT, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, sizes.accelerationStructureSize);
+
+    // Scratch address alignment, same over-allocate-and-round-up as for the BLAS builds.
+    const VkDeviceSize scratchAlignment = _RT.ASProperties.minAccelerationStructureScratchOffsetAlignment;
+    _Scratch                            = make_u<Buffer>(
+        sizes.buildScratchSize + scratchAlignment, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    _ScratchAddress = AlignUp(_Scratch->GetDeviceAddress(), scratchAlignment);
+
+    // Host-visible: written from the CPU every rebuild, read once by the build.
+    for (uint32_t i = 0; i < InFramesInFlight; i++)
+    {
+        _InstanceBuffers.push_back(make_u<Buffer>(
+            sizeof(VkAccelerationStructureInstanceKHR) * _MaxInstances,
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT));
+        ENSURE(_InstanceBuffers.back()->GetDeviceAddress() % 16 == 0, "TLAS instance data must be 16-byte aligned.");
+    }
+
+    PrintInfo(
+        "TLAS: up to " + std::to_string(_MaxInstances) + " instances, " + Megabytes(sizes.accelerationStructureSize) + " (build scratch " +
+        Megabytes(sizes.buildScratchSize) + "), rebuilt in-frame when objects move");
+}
+
+TopLevelAccelerationStructure::~TopLevelAccelerationStructure() = default;
+
+void TopLevelAccelerationStructure::RecordBuild(VkCommandBuffer InCmd, uint32_t InFrame, const std::vector<VkAccelerationStructureInstanceKHR>& InInstances)
+{
+    ENSURE(!InInstances.empty() && InInstances.size() <= _MaxInstances, "TLAS rebuild with an instance count it wasn't sized for.");
+    ENSURE(InFrame < _InstanceBuffers.size(), "TLAS rebuild for a frame slot it has no instance buffer for.");
+
+    // Host writes before vkQueueSubmit are visible to the GPU work in that submit, so the instance list needs no
+    // barrier of its own. The frame's fence guarantees the build that last read this buffer has finished.
+    Buffer& instances = *_InstanceBuffers[InFrame];
+    instances.Write(InInstances.data(), sizeof(VkAccelerationStructureInstanceKHR) * InInstances.size());
+
+    // ── Before: rays traced by earlier frames may still be reading the TLAS (write-after-read: execution dependency
+    // only), and the previous rebuild wrote it and the scratch memory (write-after-write: memory dependency) ──
+    VkMemoryBarrier before{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    before.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    before.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    vkCmdPipelineBarrier(
+        InCmd,
+        VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR | VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+        0, 1, &before, 0, nullptr, 0, nullptr);
+
+    // ── The rebuild: from scratch (MODE_BUILD) into the same acceleration structure ──
+    const VkAccelerationStructureGeometryKHR    geometry = InstancesGeometry(instances.GetDeviceAddress());
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{ VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR };
+    buildInfo.type                      = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR;
+    buildInfo.flags                     = kTopLevelBuildFlags; // must match the flags the sizes were queried with
+    buildInfo.mode                      = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR;
+    buildInfo.dstAccelerationStructure  = _AccelerationStructure->GetHandle();
+    buildInfo.geometryCount             = 1;
+    buildInfo.pGeometries               = &geometry;
+    buildInfo.scratchData.deviceAddress = _ScratchAddress;
 
     VkAccelerationStructureBuildRangeInfoKHR range{};
-    range.primitiveCount = static_cast<uint32_t>(InInstances.size()); // for a TLAS, "primitives" are instances
+    range.primitiveCount                                 = static_cast<uint32_t>(InInstances.size()); // for a TLAS, "primitives" are instances
+    const VkAccelerationStructureBuildRangeInfoKHR* ranges = &range;
+    _RT.Fn.vkCmdBuildAccelerationStructuresKHR(InCmd, 1, &buildInfo, &ranges);
 
-    VkDeviceSize scratchSize = 0;
-    auto         tlas        = BuildAndWait(InRT, VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, { geometry }, { range }, scratchSize);
+    // ── After: the rays traced this frame read what the build wrote (read-after-write: memory dependency) ──
+    VkMemoryBarrier after{ VK_STRUCTURE_TYPE_MEMORY_BARRIER };
+    after.srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+    after.dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+    vkCmdPipelineBarrier(
+        InCmd, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR, 0, 1, &after, 0, nullptr, 0, nullptr);
+}
 
-    PrintInfo("TLAS: " + std::to_string(InInstances.size()) + " instances, " + Megabytes(tlas->GetSize()) + " (build scratch " + Megabytes(scratchSize) + ")");
-    return tlas; // instanceBuffer can go now: the build has finished reading it
+VkAccelerationStructureKHR TopLevelAccelerationStructure::GetHandle() const
+{
+    return _AccelerationStructure->GetHandle();
+}
+
+VkDeviceSize TopLevelAccelerationStructure::GetSize() const
+{
+    return _AccelerationStructure->GetSize();
 }

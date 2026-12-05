@@ -4,9 +4,11 @@
 
 #include "ptSceneCommon.glsl"
 #include "ptSceneGeometry.glsl"
+#include "ptSceneLights.glsl"
+#include "ptSceneParams.glsl"
 
-// Runs once per surface ray, for the nearest accepted hit. Describes the surface at the hit point (normals and
-// material) in the payload; raygen does all the lighting.
+// Runs once per surface ray, for the nearest accepted hit. Describes the surface at the hit point (normals,
+// material, emission) in the payload; raygen does all the lighting.
 
 layout(location = PAYLOAD_SURFACE) rayPayloadInEXT HitInfo payload;
 
@@ -15,7 +17,7 @@ hitAttributeEXT vec2 attributes;
 
 void main()
 {
-    uint           recordIndex = CurrentRecordIndex();
+    uint           recordIndex = CURRENT_RECORD_INDEX;
     GeometryRecord geometry    = uGeometry.records[recordIndex];
     uvec3          triangle    = TriangleIndices(geometry, gl_PrimitiveID);
     vec3           weights     = Barycentrics(attributes);
@@ -89,12 +91,31 @@ void main()
     vec4 baseColor         = SampleTexture(geometry.baseColorTexture, uv) * geometry.baseColorFactor;
     vec3 metallicRoughness = LinearToSRGB(SampleTexture(geometry.metallicRoughnessTexture, uv).rgb);
 
+    // ── Emission ──
+    // The object's emission override (StaticMeshObject::SetEmission) replaces its materials' emission. Emitters
+    // are two-sided: back faces emit too.
+    InstanceRecord instance = InstanceRecords(pc.instanceRecords).v[gl_InstanceID];
+    vec3           emission = EffectiveEmission(instance.emission.rgb, geometry.emissiveFactor.rgb);
+
+    // For MIS, raygen needs to know how likely emitter sampling was to pick this exact point:
+    //   P(this object) * P(this triangle | object) / triangle area   (a density per unit area).
+    // The triangle's record is at the object's offset + this mesh's first triangle + gl_PrimitiveID.
+    float lightPdfArea = 0.0;
+    if (instance.triangleOffset != NOT_A_LIGHT && instance.selectionPdf > 0.0 && dot(emission, vec3(1.0)) > 0.0)
+    {
+        uint  triangleRecord = instance.triangleOffset + geometry.firstTriangle + gl_PrimitiveID;
+        float probability    = EmissiveTriangles(pc.emissiveTriangles).v[triangleRecord].probability;
+        float area           = 0.5 * length(cross(e1, e2)); // world space, like the light sample's
+        lightPdfArea         = area > 0.0 ? instance.selectionPdf * probability / area : 0.0;
+    }
+
     payload.geometricNormal = geometricNormal;
     payload.hitT            = gl_HitTEXT;
     payload.shadingNormal   = shadingNormal;
     payload.geometryRecord  = recordIndex;
     payload.baseColor       = baseColor.rgb;
     payload.metallic        = clamp(metallicRoughness.b * geometry.metallicFactor, 0.0, 1.0);
-    payload.emission        = geometry.emissiveFactor.rgb;
+    payload.emission        = emission;
     payload.roughness       = clamp(metallicRoughness.g * geometry.roughnessFactor, 0.0, 1.0);
+    payload.lightPdfArea    = lightPdfArea;
 }

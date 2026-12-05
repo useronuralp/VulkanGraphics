@@ -23,3 +23,24 @@ Ref<Material> StaticMeshObject::GetMaterial() const
 {
     return _Material;
 }
+
+void StaticMeshObject::SetEmission(const glm::vec3& InColor, float InStrength)
+{
+    _EmissionColor    = InColor;
+    _EmissionStrength = InStrength;
+}
+
+glm::vec3 StaticMeshObject::GetEmissionColor() const
+{
+    return _EmissionColor;
+}
+
+float StaticMeshObject::GetEmissionStrength() const
+{
+    return _EmissionStrength;
+}
+
+glm::vec3 StaticMeshObject::GetEmission() const
+{
+    return _EmissionColor * _EmissionStrength;
+}

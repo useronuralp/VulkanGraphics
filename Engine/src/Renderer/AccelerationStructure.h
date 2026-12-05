@@ -77,11 +77,12 @@ struct GeometryRecord
     float     MetallicFactor;           // @76
     float     RoughnessFactor;          // @80
     float     AlphaCutoff;              // @84
-    uint32_t  Padding[2];               // @88
+    uint32_t  FirstTriangle;            // @88  this mesh's first triangle, counted over the whole model (mesh order)
+    uint32_t  Padding;                  // @92
 };
 static_assert(sizeof(GeometryRecord) == 96, "Must match GeometryRecord in ptSceneGeometry.glsl");
 static_assert(offsetof(GeometryRecord, BaseColorFactor) == 32 && offsetof(GeometryRecord, BaseColorTexture) == 64 &&
-                  offsetof(GeometryRecord, AlphaCutoff) == 84,
+                  offsetof(GeometryRecord, AlphaCutoff) == 84 && offsetof(GeometryRecord, FirstTriangle) == 88,
               "Must match GeometryRecord in ptSceneGeometry.glsl");
 
 // Builds one BLAS with one geometry per Mesh of InModel, and appends one GeometryRecord per geometry to
@@ -92,6 +93,40 @@ static_assert(offsetof(GeometryRecord, BaseColorFactor) == 32 && offsetof(Geomet
 Unique<AccelerationStructure> BuildBottomLevel(
     const RayTracingContext& InRT, const Model& InModel, const std::string& InDebugName, std::vector<GeometryRecord>& OutRecords);
 
-// Builds the TLAS over InInstances. Blocks until the GPU has finished the build; the instance data isn't
-// needed afterwards.
-Unique<AccelerationStructure> BuildTopLevel(const RayTracingContext& InRT, const std::vector<VkAccelerationStructureInstanceKHR>& InInstances);
+// -------------------------------------------------------------------------------------------------
+// TopLevelAccelerationStructure
+// -------------------------------------------------------------------------------------------------
+// The TLAS, rebuilt inside the frame's command buffer whenever an object moves. Only instances (transform + BLAS
+// address) change, so rebuilding is cheap: the BLASes, which hold the triangles, are untouched.
+//
+// What it owns, and why:
+//   the acceleration structure: created once at the maximum instance count, rebuilt in place. Its handle never
+//                               changes, so the descriptor pointing at it never needs rewriting.
+//   scratch memory:             kept, since every rebuild needs the same amount.
+//   one instance buffer per frame in flight: the CPU writes this frame's instance list while the GPU may still be
+//                               building from an earlier frame's.
+// -------------------------------------------------------------------------------------------------
+class TopLevelAccelerationStructure
+{
+   public:
+    TopLevelAccelerationStructure(const RayTracingContext& InRT, uint32_t InMaxInstances, uint32_t InFramesInFlight);
+    ~TopLevelAccelerationStructure();
+
+    TopLevelAccelerationStructure(const TopLevelAccelerationStructure&)            = delete;
+    TopLevelAccelerationStructure& operator=(const TopLevelAccelerationStructure&) = delete;
+
+    // Records a full rebuild from InInstances, with the barriers that order it against the rays traced before
+    // and after it. InFrame picks the instance buffer (GFrameSync.CurrentBufferIndex).
+    void RecordBuild(VkCommandBuffer InCmd, uint32_t InFrame, const std::vector<VkAccelerationStructureInstanceKHR>& InInstances);
+
+    VkAccelerationStructureKHR GetHandle() const;
+    VkDeviceSize               GetSize() const;
+
+   private:
+    const RayTracingContext&      _RT;
+    uint32_t                      _MaxInstances = 0;
+    Unique<AccelerationStructure> _AccelerationStructure;
+    Unique<Buffer>                _Scratch;
+    VkDeviceAddress               _ScratchAddress = 0;
+    std::vector<Unique<Buffer>>   _InstanceBuffers;
+};

@@ -13,7 +13,7 @@ hitAttributeEXT vec2 attributes;
 
 void main()
 {
-    GeometryRecord geometry = uGeometry.records[CurrentRecordIndex()];
+    GeometryRecord geometry = uGeometry.records[CURRENT_RECORD_INDEX];
     if (geometry.uvOffset < 0)
     {
         return; // no UVs, nothing to test against: accept
