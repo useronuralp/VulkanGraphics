@@ -11,6 +11,7 @@
 #include "Instance.h"
 #include "LightObject.h"
 #include "Material.h"
+#include "Mesh.h"
 #include "MeshBindingHelper.h"
 #include "Model.h"
 #include "ParticleSystem.h"
@@ -301,34 +302,6 @@ void VulkanForwardRenderer::OnResize()
     _DepthOfFieldWired = true;
 }
 
-Ref<Model> VulkanForwardRenderer::LoadPBRModel(const std::string& InPath, LoadingFlags InFlags)
-{
-    auto model = make_s<Model>(InPath, InFlags);
-    MeshBinding::BindModelPBR(model, pool, PBRLayout, globalParametersUBOBuffer, sizeof(GlobalParametersUBO), directionalShadowMapImage, pointShadowMaps);
-    return model;
-}
-
-Ref<Model> VulkanForwardRenderer::LoadSimpleModel(const std::string& InPath, LoadingFlags InFlags)
-{
-    auto model = make_s<Model>(InPath, InFlags);
-    MeshBinding::BindModelSimple(model, pool, emissiveLayout, globalParametersUBOBuffer, sizeof(glm::mat4) * 2);
-    return model;
-}
-
-Ref<Model> VulkanForwardRenderer::LoadSkyboxModel(const float* InVertices, uint32_t InVertexCount, Ref<Image> InCubemap)
-{
-    auto model = make_s<Model>(InVertices, InVertexCount, InCubemap);
-    MeshBinding::BindSkybox(model->GetMeshes()[0], pool, skyboxLayout, globalParametersUBOBuffer);
-    return model;
-}
-
-Ref<Model> VulkanForwardRenderer::LoadDebugModel(const float* InVertices, uint32_t InVertexCount)
-{
-    auto model = make_s<Model>(InVertices, InVertexCount);
-    MeshBinding::BindSimple(model->GetMeshes()[0], pool, cubeLayout, globalParametersUBOBuffer, sizeof(glm::mat4) * 2);
-    return model;
-}
-
 Ref<Material> VulkanForwardRenderer::GetPBRMaterial() const
 {
     return pbrMaterial;
@@ -364,11 +337,30 @@ void VulkanForwardRenderer::Cleanup()
     vkDestroySampler(_Context.GetDevice()->GetVKDevice(), finalPassSampler, nullptr);
     vkDestroySampler(_Context.GetDevice()->GetVKDevice(), bokehPassSceneSampler, nullptr);
     vkDestroySampler(_Context.GetDevice()->GetVKDevice(), bokehPassDepthSampler, nullptr);
+    vkDestroySampler(_Context.GetDevice()->GetVKDevice(), _PBRTextureSampler, nullptr);
+    vkDestroySampler(_Context.GetDevice()->GetVKDevice(), _ShadowMapSampler, nullptr);
+    vkDestroySampler(_Context.GetDevice()->GetVKDevice(), _PointShadowMapSampler, nullptr);
     vkFreeMemory(_Context.GetDevice()->GetVKDevice(), globalParametersUBOBufferMemory, nullptr);
     vkDestroyBuffer(_Context.GetDevice()->GetVKDevice(), globalParametersUBOBuffer, nullptr);
 
     // Base class cleanup (command buffers, ImGui)
     VulkanRendererBase::Cleanup();
+}
+
+void VulkanForwardRenderer::SetScene(const Ref<Scene>& InScene)
+{
+    // Call parent functionality here just in case. Maybe we'd like to implement something like a `Super` in Unreal Engine at some point.
+    VulkanRendererBase::SetScene(InScene);
+
+    // The writes below change descriptor sets that frames still in flight may be using.
+    vkDeviceWaitIdle(_Context.GetDevice()->GetVKDevice());
+
+    WritePBRMaterialTextures();
+
+    if (_Scene->GetSkybox())
+    {
+        MeshBinding::BindSkybox(_Scene->GetSkybox()->GetModel()->GetMeshes()[0], skyboxDescriptorSet, globalParametersUBOBuffer);
+    }
 }
 
 void VulkanForwardRenderer::Init()
@@ -382,6 +374,14 @@ void VulkanForwardRenderer::Init()
         200,
         std::vector<VkDescriptorType>{
             VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER });
+
+    // Exactly what PBRLayout needs, for its one set: the UBO, the material texture array and the shadow maps.
+    _PBRDescriptorPool = make_s<DescriptorPool>(
+        1,
+        std::vector<VkDescriptorPoolSize>{
+            { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPBRTextures + 1 + POINT_LIGHT_COUNT },
+        });
 
     auto extent = _Context.GetSurface()->GetVKExtent();
     auto device = _Context.GetDevice()->GetVKDevice();
@@ -468,6 +468,7 @@ void VulkanForwardRenderer::Init()
     bloomAgent->ConnectImageResourceToAddBloomTo(HDRColorImage, _CloudPass);
 
     // Descriptor Set setup.
+    CreatePBRSamplers();
     AllocateDescriptorSets();
     WriteDescriptorSets();
 }
@@ -476,13 +477,14 @@ void VulkanForwardRenderer::CreateDescriptorSetLayouts()
 {
     if (NOT PBRLayout)
     {
+        // Binding 1 is the bindless material texture array: every distinct texture of the scene's mesh objects, indexed
+        // per mesh by push constants. It's sized for the worst case and PARTIALLY_BOUND: only the scene's textures get
+        // written, and the shader only ever indexes those.
         std::vector<DescriptorBinding> hdrLayout{
             { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
-            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPBRTextures, VK_SHADER_STAGE_FRAGMENT_BIT, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT },
             { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-            { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-            { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-            { 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, POINT_LIGHT_COUNT, VK_SHADER_STAGE_FRAGMENT_BIT },
         };
         PBRLayout = make_s<DescriptorSetLayout>(hdrLayout);
     }
@@ -571,10 +573,36 @@ void VulkanForwardRenderer::AllocateDescriptorSets()
     allocInfo.pSetLayouts = &bokehPassLayout->GetDescriptorLayout();
     rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &bokehDescriptorSet);
     ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+
+    allocInfo.pSetLayouts = &emissiveLayout->GetDescriptorLayout();
+    rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &emissiveDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+
+    allocInfo.pSetLayouts = &skyboxLayout->GetDescriptorLayout();
+    rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &skyboxDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+
+    allocInfo.pSetLayouts = &cubeLayout->GetDescriptorLayout();
+    rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &cubeDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+
+    // The PBR set comes from its own pool, sized for the bindless texture array.
+    allocInfo.descriptorPool = _PBRDescriptorPool->GetDescriptorPool();
+    allocInfo.pSetLayouts    = &PBRLayout->GetDescriptorLayout();
+    rslt                     = vkAllocateDescriptorSets(device, &allocInfo, &PBRDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
 }
 
 void VulkanForwardRenderer::WriteDescriptorSets()
 {
+    // The PBR set, all but its material textures (SetScene writes those): the global UBO and the shadow maps.
+    Utils::UpdateDescriptorSet(PBRDescriptorSet, globalParametersUBOBuffer, 0, sizeof(GlobalParametersUBO), 0);
+    Utils::UpdateDescriptorSet(PBRDescriptorSet, _ShadowMapSampler, directionalShadowMapImage->GetImageView(), 2, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    for (int i = 0; i < POINT_LIGHT_COUNT; i++)
+    {
+        Utils::UpdateDescriptorSet(PBRDescriptorSet, _PointShadowMapSampler, pointShadowMaps[i]->GetImageView(), 3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, i);
+    }
+
     finalPassSampler = Utils::CreateSampler(bokehPassImage, ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
     Utils::UpdateDescriptorSet(finalPassDescriptorSet, finalPassSampler, bokehPassImage->GetImageView(), 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
@@ -590,6 +618,72 @@ void VulkanForwardRenderer::WriteDescriptorSets()
     Utils::UpdateDescriptorSet(bokehDescriptorSet, bokehPassDepthSampler, HDRDepthImage->GetImageView(), 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 
     Utils::UpdateDescriptorSet(bokehDescriptorSet, globalParametersUBOBuffer, offsetof(GlobalParametersUBO, DOFFramebufferSize), sizeof(glm::vec4) * 7, 2);
+
+    // Emissive objects and debug cubes read only the first two matrices of the UBO (view and projection).
+    Utils::UpdateDescriptorSet(emissiveDescriptorSet, globalParametersUBOBuffer, 0, sizeof(glm::mat4) * 2, 0);
+
+    Utils::UpdateDescriptorSet(cubeDescriptorSet, globalParametersUBOBuffer, 0, sizeof(glm::mat4) * 2, 0);
+}
+
+void VulkanForwardRenderer::CreatePBRSamplers()
+{
+    // One sampler for every material texture. Same settings the old per-mesh samplers had (nearest filtering, tiling,
+    // anisotropic), except the mip range: it's left open because one sampler now serves textures with any mip count.
+    VkSamplerCreateInfo samplerInfo{ VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
+    samplerInfo.magFilter        = VK_FILTER_NEAREST;
+    samplerInfo.minFilter        = VK_FILTER_NEAREST;
+    samplerInfo.mipmapMode       = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+    samplerInfo.addressModeU     = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeV     = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.addressModeW     = VK_SAMPLER_ADDRESS_MODE_REPEAT;
+    samplerInfo.anisotropyEnable = VK_TRUE;
+    samplerInfo.maxAnisotropy    = _Context.GetPhysicalDevice()->GetVKProperties().limits.maxSamplerAnisotropy;
+    samplerInfo.borderColor      = VK_BORDER_COLOR_INT_OPAQUE_BLACK;
+    samplerInfo.compareOp        = VK_COMPARE_OP_ALWAYS;
+    samplerInfo.minLod           = 0.0f;
+    samplerInfo.maxLod           = VK_LOD_CLAMP_NONE;
+    ENSURE(vkCreateSampler(_Context.GetDevice()->GetVKDevice(), &samplerInfo, nullptr, &_PBRTextureSampler) == VK_SUCCESS, "Failed to create the PBR texture sampler.");
+
+    _ShadowMapSampler      = Utils::CreateSampler(ImageType::DEPTH, VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
+    _PointShadowMapSampler = Utils::CreateCubemapSampler();
+}
+
+void VulkanForwardRenderer::WritePBRMaterialTextures()
+{
+    // Bindless material textures: every distinct texture once, in first-use order. Meshes share material textures
+    // and models share their fallback textures, so dedupe by image. Same scheme as the path tracer's scene textures.
+    _PBRTextures.clear();
+    _PBRTextureIndices.clear();
+
+    std::unordered_map<const Image*, uint32_t> textureIndices;
+    auto                                       textureIndex = [&](const Ref<Image>& InImage) -> uint32_t
+    {
+        ENSURE(InImage != nullptr, "Every PBR mesh needs its three material textures (the loader supplies fallbacks).");
+        auto [entry, inserted] = textureIndices.try_emplace(InImage.get(), static_cast<uint32_t>(_PBRTextures.size()));
+        if (inserted)
+        {
+            _PBRTextures.push_back(InImage);
+        }
+        return entry->second;
+    };
+
+    for (const Ref<StaticMeshObject>& object : _Scene->GetMeshObjects())
+    {
+        // Objects that share a Model share its meshes, so only the first one adds them.
+        for (const Mesh* mesh : object->GetModel()->GetMeshes())
+        {
+            if (NOT _PBRTextureIndices.contains(mesh))
+            {
+                _PBRTextureIndices[mesh] = { textureIndex(mesh->GetAlbedo()), textureIndex(mesh->GetNormals()), textureIndex(mesh->GetRoughnessMetallic()) };
+            }
+        }
+    }
+    ENSURE(_PBRTextures.size() <= kMaxPBRTextures, "More distinct PBR material textures than the bindless array holds (kMaxPBRTextures).");
+
+    for (uint32_t i = 0; i < _PBRTextures.size(); i++)
+    {
+        Utils::UpdateDescriptorSet(PBRDescriptorSet, _PBRTextureSampler, _PBRTextures[i]->GetImageView(), 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, i);
+    }
 }
 
 void VulkanForwardRenderer::SetupPBRPipeline()
@@ -600,6 +694,10 @@ void VulkanForwardRenderer::SetupPBRPipeline()
                    .SetVertexShader("assets/shaders/PBRShaderVERT.spv")
                    .SetFragmentShader("assets/shaders/PBRShaderFRAG.spv")
                    .AddPushConstant(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4))
+                   // The mesh's material texture indices for the fragment shader, right after the vertex shader's model matrix.
+                   .AddPushConstant(VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(glm::mat4), sizeof(PBRTextureIndices))
+                   // TODO: Following bindings here are hard coded. Need a modular way to extract the strides from vertexLayouts of objects. Each distinct object needs a
+                   // new pipeline.
                    .SetVertexBindings({ { 0, sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(glm::vec3) * 3, VK_VERTEX_INPUT_RATE_VERTEX } })
                    .SetVertexAttributes({
                        { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
@@ -1185,7 +1283,7 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                     vkCmdSetViewport(cmd, 0, 1, &_DynamicViewport);
                     vkCmdSetScissor(cmd, 0, 1, &_DynamicScissor);
                     CommandBuffer::PushConstants(cmd, skybox->GetMaterial()->GetPipelineLayout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &skyBoxView);
-                    skybox->GetModel()->Draw(cmd, skybox->GetMaterial()->GetPipelineLayout());
+                    skybox->GetModel()->Draw(cmd, skybox->GetMaterial()->GetPipelineLayout(), skyboxDescriptorSet);
                 }
 
                 // Debug objects (light cube)
@@ -1216,10 +1314,11 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                     vkCmdSetViewport(cmd, 0, 1, &_DynamicViewport);
                     vkCmdSetScissor(cmd, 0, 1, &_DynamicScissor);
                     CommandBuffer::PushConstants(cmd, obj->GetMaterial()->GetPipelineLayout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4) + sizeof(glm::vec4), &pc);
-                    obj->GetModel()->Draw(cmd, obj->GetMaterial()->GetPipelineLayout());
+                    obj->GetModel()->Draw(cmd, obj->GetMaterial()->GetPipelineLayout(), cubeDescriptorSet);
                 }
 
-                // PBR mesh objects
+                // PBR mesh objects. They all share PBRDescriptorSet (material textures are one bindless array), so it's
+                // bound once per pipeline; each mesh pushes the indices of its own three textures.
                 Ref<Material> currentMaterial = nullptr;
                 for (auto obj : _Scene->GetMeshObjects())
                 {
@@ -1229,10 +1328,19 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                         currentMaterial->Bind(cmd);
                         vkCmdSetViewport(cmd, 0, 1, &_DynamicViewport);
                         vkCmdSetScissor(cmd, 0, 1, &_DynamicScissor);
+                        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, currentMaterial->GetPipelineLayout(), 0, 1, &PBRDescriptorSet, 0, nullptr);
                     }
-                    glm::mat4 transform = obj->GetTransform();
-                    CommandBuffer::PushConstants(cmd, currentMaterial->GetPipelineLayout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &transform);
-                    obj->GetModel()->DrawIndexed(cmd, currentMaterial->GetPipelineLayout());
+                    const VkPipelineLayout layout    = currentMaterial->GetPipelineLayout();
+                    glm::mat4              transform = obj->GetTransform();
+                    CommandBuffer::PushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &transform);
+                    obj->GetModel()->DrawGeometry(
+                        cmd,
+                        [&](const Mesh& InMesh)
+                        {
+                            auto found = _PBRTextureIndices.find(&InMesh);
+                            ENSURE(found != _PBRTextureIndices.end(), "A PBR mesh has no material textures. Was its object added to the scene after SetScene?");
+                            CommandBuffer::PushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, sizeof(glm::mat4), sizeof(PBRTextureIndices), &found->second);
+                        });
                 }
 
                 // Emissive objects
@@ -1249,7 +1357,7 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                     vkCmdSetViewport(cmd, 0, 1, &_DynamicViewport);
                     vkCmdSetScissor(cmd, 0, 1, &_DynamicScissor);
                     CommandBuffer::PushConstants(cmd, obj->GetMaterial()->GetPipelineLayout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4) + sizeof(glm::vec4), &pc);
-                    obj->GetModel()->DrawIndexed(cmd, obj->GetMaterial()->GetPipelineLayout());
+                    obj->GetModel()->DrawIndexed(cmd, obj->GetMaterial()->GetPipelineLayout(), emissiveDescriptorSet);
                 }
 
                 // Particles

@@ -1,6 +1,7 @@
 #pragma once
 #include "core.h"
 
+#include <functional>
 #include <vulkan/vulkan.h>
 
 class Mesh;
@@ -64,9 +65,11 @@ class Model
     // Bytes per vertex in the VBO (GetVertexLayout().StrideFloats * sizeof(float)).
     uint32_t GetVertexStride() const;
 
-    void DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
-    void DrawGeometry(const VkCommandBuffer& InCmd);
-    void Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
+    void DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet);
+    // Draws every mesh without binding any descriptor sets (the caller binds what its pipeline needs).
+    // InBeforeEachMesh, if given, runs right before each mesh's draw, e.g. to push that mesh's material indices.
+    void DrawGeometry(const VkCommandBuffer& InCmd, const std::function<void(const Mesh&)>& InBeforeEachMesh = nullptr);
+    void Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet);
 
    private:
     void       ProcessNode(aiNode* InNode, const aiScene* InScene);

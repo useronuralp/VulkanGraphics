@@ -38,49 +38,19 @@ void Engine::SetScene(const Ref<Scene>& InScene)
     _Internal->_Renderer->SetScene(InScene);
 }
 
-// todo: When loading models/materials, checking rasterizer first and the falling back on path tracer is incorrect behaviour. Caller can't predict what would happen.
-Ref<Model> Engine::LoadPBRModel(const std::string& InPath, LoadingFlags InFlags)
+Ref<Model> Engine::LoadModel(const float* InVertices, uint32_t InVertexCount, const std::vector<std::string>& InFaces)
 {
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->LoadPBRModel(InPath, InFlags);
-    }
+    return make_s<Model>(InVertices, InVertexCount, make_s<Image>(InFaces, VK_FORMAT_R8G8B8A8_SRGB));
+}
 
+Ref<Model> Engine::LoadModel(const float* InVertices, uint32_t InVertexCount)
+{
+    return make_s<Model>(InVertices, InVertexCount);
+}
+
+Ref<Model> Engine::LoadModel(const std::string& InPath, LoadingFlags InFlags)
+{
     return make_s<Model>(InPath, InFlags);
-}
-
-Ref<Model> Engine::LoadSimpleModel(const std::string& InPath, LoadingFlags InFlags)
-{
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->LoadSimpleModel(InPath, InFlags);
-    }
-
-    return make_s<Model>(InPath, InFlags);
-}
-
-// The skybox cube and debug meshes are raster visualisation. The path tracer's sky will be an
-// environment map sampled in the miss shader, and it gets its own API when we get there.
-Ref<Model> Engine::LoadSkyboxModel(const float* InVertices, uint32_t InVertexCount, const std::vector<std::string>& InFaces)
-{
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->LoadSkyboxModel(InVertices, InVertexCount, make_s<Image>(InFaces, VK_FORMAT_R8G8B8A8_SRGB));
-    }
-
-    ENSURE(false, std::string("Engine::LoadSkyboxModel") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
-}
-
-Ref<Model> Engine::LoadDebugModel(const float* InVertices, uint32_t InVertexCount)
-{
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->LoadDebugModel(InVertices, InVertexCount);
-    }
-
-    ENSURE(false, std::string("Engine::LoadDebugModel") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
 }
 
 // Plain images - meaningful to both renderers.

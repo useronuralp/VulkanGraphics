@@ -2,34 +2,32 @@
 #include "Engine/LightObject.h"
 #include "Engine/Model.h"
 #include "Engine/ParticleSystem.h"
+#include "Engine/RendererType.h"
 #include "Engine/Scene.h"
 #include "Engine/SceneObject.h"
 #include "Engine/StaticMeshObject.h"
-#include "Engine/RendererType.h"
 
-static Ref<Scene> CreateScene() 
+static Ref<Scene> CreateScene()
 {
     auto& engine = Engine::Get();
     auto  scene  = make_s<Scene>();
     scene->SetCamera(engine.GetCamera());
 
     // ── Sponza ──────────────────────────────────────────────
-
-    auto sponzaModel = engine.LoadPBRModel(
+    auto sponzaModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/Sponza/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-
     auto sponza = make_s<StaticMeshObject>("Sponza", sponzaModel);
+
     sponza->SetScale(glm::vec3(0.005f));
     sponza->SetMaterial(engine.GetPBRMaterial());
     sponza->SetCastsShadow(true);
     scene->AddMeshObject(sponza);
 
     // ── Helmet ──────────────────────────────────────────────
-
-    auto helmetModel = engine.LoadPBRModel(
+    auto helmetModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/MaleniaHelmet/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-
     auto helmet = make_s<StaticMeshObject>("Helmet", helmetModel);
+
     helmet->SetPosition(glm::vec3(0.0f, 2.0f, 0.0f));
     helmet->Rotate(90, glm::vec3(0, 1, 0));
     helmet->SetScale(glm::vec3(0.7f));
@@ -38,8 +36,7 @@ static Ref<Scene> CreateScene()
     scene->AddMeshObject(helmet);
 
     // ── Torches ─────────────────────────────────────────────
-
-    auto torchModel = engine.LoadPBRModel(
+    auto torchModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/torch/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
 
     auto particleTexture = engine.LoadTexture(std::string(SOLUTION_DIR) + "Engine/assets/textures/spark.png");
@@ -116,7 +113,6 @@ static Ref<Scene> CreateScene()
     }
 
     // ── Directional Light ───────────────────────────────────
-
     auto dirLight = make_s<LightObject>("Directional Light", LightType::Directional);
     dirLight->SetPosition(glm::vec3(-10.0f, 35.0f, -22.0f));
     dirLight->SetIntensity(10.0f);
@@ -125,10 +121,9 @@ static Ref<Scene> CreateScene()
     scene->SetDirectionalLight(dirLight);
 
     // ── Sword ───────────────────────────────────────────────
-
-    auto swordModel = engine.LoadSimpleModel(std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS);
-
+    auto swordModel = engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS);
     auto sword      = make_s<StaticMeshObject>("Sword", swordModel);
+
     sword->SetPosition(glm::vec3(-2, 7, 0));
     sword->Rotate(54, glm::vec3(0, 0, 1));
     sword->Rotate(90, glm::vec3(0, 1, 0));
@@ -137,7 +132,6 @@ static Ref<Scene> CreateScene()
     scene->AddEmissiveObject(sword);
 
     // ── Skybox ──────────────────────────────────────────────
-
     const uint32_t vertexCount               = 3 * 6 * 6;
     const float    cubeVertices[vertexCount] = {
         -1.0f, 1.0f,  -1.0f, -1.0f, -1.0f, -1.0f, 1.0f,  -1.0f, -1.0f, 1.0f,  -1.0f, -1.0f, 1.0f,  1.0f,  -1.0f, -1.0f, 1.0f,  -1.0f, -1.0f, -1.0f, 1.0f, -1.0f,
@@ -153,24 +147,23 @@ static Ref<Scene> CreateScene()
         std::string(SOLUTION_DIR) + "Engine/assets/textures/skybox/Night/front.png", std::string(SOLUTION_DIR) + "Engine/assets/textures/skybox/Night/back.png",
     };
 
-    auto skyboxModel = engine.LoadSkyboxModel(cubeVertices, vertexCount, skyboxFaces);
-
+    // TODO: handle skybox and debug models seperately as they're special.
+    auto skyboxModel = engine.LoadModel(cubeVertices, vertexCount, skyboxFaces);
     auto skybox      = make_s<StaticMeshObject>("Skybox", skyboxModel);
+
     skybox->SetMaterial(engine.GetSkyboxMaterial());
     scene->SetSkybox(skybox);
 
     // ── Debug Cube ──────────────────────────────────────────
-
-    auto cubeModel = engine.LoadDebugModel(cubeVertices, vertexCount);
-
+    auto cubeModel = engine.LoadModel(cubeVertices, vertexCount);
     auto debugCube = make_s<StaticMeshObject>("Light Cube", cubeModel);
+
     debugCube->SetPosition(glm::vec3(-0.3f, 3.190f, -0.180f));
     debugCube->SetScale(glm::vec3(0.05f));
     debugCube->SetMaterial(engine.GetCubeMaterial());
     scene->AddDebugObject(debugCube);
 
     // ── Red Point Light ─────────────────────────────────────
-
     auto redLight = make_s<LightObject>("Red Light", LightType::Point);
     redLight->SetPosition(glm::vec3(-0.3f, 3.190f, -0.180f));
     redLight->SetColor(glm::vec3(1.0f, 0.0f, 0.0f));
@@ -179,7 +172,6 @@ static Ref<Scene> CreateScene()
     scene->AddPointLight(redLight);
 
     // ── Ambient Particles ───────────────────────────────────
-
     ParticleSpecs ambientSpecs{};
     ambientSpecs.ParticleCount       = 500;
     ambientSpecs.EnableNoise         = true;
@@ -209,14 +201,14 @@ static Ref<Scene> CreatePathTracerScene()
     auto  scene  = make_s<Scene>();
     scene->SetCamera(engine.GetCamera());
 
-    auto sponzaModel = engine.LoadPBRModel(
+    auto sponzaModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/Sponza/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
 
     auto sponza = make_s<StaticMeshObject>("Sponza", sponzaModel);
     sponza->SetScale(glm::vec3(0.005f));
     scene->AddMeshObject(sponza);
 
-    auto helmetModel = engine.LoadPBRModel(
+    auto helmetModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/MaleniaHelmet/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
 
     auto helmet = make_s<StaticMeshObject>("Helmet", helmetModel);
@@ -227,7 +219,7 @@ static Ref<Scene> CreatePathTracerScene()
 
     // ── Emissive objects: light sources made of geometry ──
     // Same sword as the raster scene, glowing green like it does there, but lower down so it lights the atrium.
-    auto swordModel = engine.LoadPBRModel(
+    auto swordModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
 
     auto sword = make_s<StaticMeshObject>("Sword", swordModel);
@@ -238,9 +230,9 @@ static Ref<Scene> CreatePathTracerScene()
     sword->SetEmission(glm::vec3(0.05f, 1.0f, 0.1f), 4.0f);
     scene->AddEmissiveObject(sword);
 
-    auto sphereModel = engine.LoadPBRModel(std::string(SOLUTION_DIR) + "Engine/assets/models/UnitSphere/unit_sphere.obj", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_UV);
+    auto sphereModel = engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/UnitSphere/unit_sphere.obj", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_UV);
 
-    auto redSphere = make_s<StaticMeshObject>("Red Sphere", sphereModel);
+    auto redSphere   = make_s<StaticMeshObject>("Red Sphere", sphereModel);
     redSphere->SetPosition(glm::vec3(2.0f, 0.5f, 0.0f));
     redSphere->SetScale(glm::vec3(0.25f));
     redSphere->SetEmission(glm::vec3(1.0f, 0.1f, 0.05f), 15.0f);

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <imgui_impl_vulkan.h>
 #include <random>
+#include <unordered_map>
 
 class CloudPass;
 class RenderPass;
@@ -16,6 +17,7 @@ class Framebuffer;
 class Camera;
 class Image;
 class Model;
+class Mesh;
 class ParticleSystem;
 class DescriptorSetLayout;
 class Bloom;
@@ -34,15 +36,15 @@ enum LoadingFlags;
 class RendererInterface
 {
    public:
-    virtual ~RendererInterface()              = default;
+    virtual ~RendererInterface()                           = default;
 
-    virtual void Init()                       = 0;
-    virtual bool BeginFrame()                 = 0;
-    virtual void RenderFrame(float DeltaTime) = 0;
-    virtual void EndFrame()                   = 0;
-    virtual void InitImGui()                  = 0;
-    virtual void RenderImGui()                = 0;
-    virtual void Cleanup()                    = 0;
+    virtual void Init()                                    = 0;
+    virtual bool BeginFrame()                              = 0;
+    virtual void RenderFrame(float DeltaTime)              = 0;
+    virtual void EndFrame()                                = 0;
+    virtual void InitImGui()                               = 0;
+    virtual void RenderImGui()                             = 0;
+    virtual void Cleanup()                                 = 0;
 
     virtual void       SetScene(const Ref<Scene>& InScene) = 0;
     virtual Ref<Scene> GetScene() const                    = 0;
@@ -231,6 +233,10 @@ class VulkanForwardRenderer : public VulkanRendererBase
     VkSampler       finalPassSampler;
     VkDescriptorSet finalPassDescriptorSet;
     VkDescriptorSet shadowDescriptorSet;
+    VkDescriptorSet PBRDescriptorSet;
+    VkDescriptorSet emissiveDescriptorSet;
+    VkDescriptorSet skyboxDescriptorSet;
+    VkDescriptorSet cubeDescriptorSet;
 
     glm::mat4 directionalLightProjectionMatrix = glm::perspective(glm::radians(45.0f), 1.0f, directionalNearPlane, directionalFarPlane);
     glm::mat4 pointLightProjectionMatrix       = glm::perspective(glm::radians(90.0f), 1.0f, pointNearPlane, pointFarPlane);
@@ -266,6 +272,8 @@ class VulkanForwardRenderer : public VulkanRendererBase
     void CreateDescriptorSetLayouts();
     void AllocateDescriptorSets();
     void WriteDescriptorSets();
+    void CreatePBRSamplers();
+    void WritePBRMaterialTextures();
 
    public:
     VulkanForwardRenderer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera);
@@ -274,14 +282,8 @@ class VulkanForwardRenderer : public VulkanRendererBase
     void Init() override;
     void RenderFrame(const float InDeltaTime) override;
     void Cleanup() override;
+    void SetScene(const Ref<Scene>& InScene) override;
     //  ~RendererInterface overrides
-
-    // Model loading API
-    // TODO: Better to have a ResourceLoader class that handles this, but for simplicity it's in the renderer for now.
-    Ref<Model> LoadPBRModel(const std::string& InPath, LoadingFlags InFlags);
-    Ref<Model> LoadSimpleModel(const std::string& InPath, LoadingFlags InFlags);
-    Ref<Model> LoadSkyboxModel(const float* InVertices, uint32_t InVertexCount, Ref<Image> InCubemap);
-    Ref<Model> LoadDebugModel(const float* InVertices, uint32_t InVertexCount);
 
     // Material access
     Ref<Material> GetPBRMaterial() const;
@@ -309,6 +311,26 @@ class VulkanForwardRenderer : public VulkanRendererBase
     // Descriptor Pools
     Ref<DescriptorPool>                   pool;
     std::chrono::steady_clock::time_point startTime;
+
+    // Holds only PBRDescriptorSet: its bindless texture array needs far more image descriptors than `pool` has.
+    Ref<DescriptorPool> _PBRDescriptorPool;
+
+    // Bindless PBR material textures (PBRDescriptorSet binding 1): every distinct texture of the scene's mesh objects,
+    // once. Each mesh pushes the indices of its own three as fragment push constants. Filled in SetScene.
+    static constexpr uint32_t kMaxPBRTextures = 1024;
+    struct PBRTextureIndices
+    {
+        uint32_t Albedo;
+        uint32_t Normal;
+        uint32_t RoughnessMetallic;
+    };
+    std::vector<Ref<Image>>                            _PBRTextures;
+    std::unordered_map<const Mesh*, PBRTextureIndices> _PBRTextureIndices;
+
+    // Shared by every PBR draw. Created once in Init.
+    VkSampler _PBRTextureSampler     = VK_NULL_HANDLE;
+    VkSampler _ShadowMapSampler      = VK_NULL_HANDLE;
+    VkSampler _PointShadowMapSampler = VK_NULL_HANDLE;
 
     Unique<RenderGraph> _Graph;
 

@@ -9,27 +9,7 @@ class Image;
 
 namespace MeshBinding
 {
-void BindPBR(
-    Mesh*                          InMesh,
-    Ref<DescriptorPool>            InPool,
-    Ref<DescriptorSetLayout>       InLayout,
-    VkBuffer                       InGlobalUBO,
-    size_t                         InUBOSize,
-    Ref<Image>                     InShadowMap,
-    const std::vector<Ref<Image>>& InPointShadows);
-
-void BindModelPBR(
-    Ref<Model>                     InModel,
-    Ref<DescriptorPool>            InPool,
-    Ref<DescriptorSetLayout>       InLayout,
-    VkBuffer                       InGlobalUBO,
-    size_t                         InUBOSize,
-    Ref<Image>                     InShadowMap,
-    const std::vector<Ref<Image>>& InPointShadows);
-
-void BindSkybox(Mesh* InMesh, Ref<DescriptorPool> InPool, Ref<DescriptorSetLayout> InLayout, VkBuffer InGlobalUBO);
-
-void BindSimple(Mesh* InMesh, Ref<DescriptorPool> InPool, Ref<DescriptorSetLayout> InLayout, VkBuffer InGlobalUBO, size_t InUBOSize);
-
-void BindModelSimple(Ref<Model> InModel, Ref<DescriptorPool> InPool, Ref<DescriptorSetLayout> InLayout, VkBuffer InGlobalUBO, size_t InUBOSize);
+// PBR meshes have no binder here: the renderer writes their textures into one bindless array (see
+// VulkanForwardRenderer::WritePBRMaterialTextures).
+void BindSkybox(Mesh* InMesh, VkDescriptorSet InDescriptorSet, VkBuffer InGlobalUBO);
 } // namespace MeshBinding

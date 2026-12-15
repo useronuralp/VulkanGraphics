@@ -1,4 +1,5 @@
 #version 450 core
+#extension GL_EXT_nonuniform_qualifier : require // for the unsized sampler array (u_MaterialTextures)
 
 #define MAX_POINT_LIGHT 10
 
@@ -28,11 +29,19 @@ layout(set = 0, binding = 0) uniform globalUBO
     vec4 pointLightCount;
 };
 
-layout(set = 0, binding = 1) uniform sampler2D u_DiffuseSampler;
-layout(set = 0, binding = 2) uniform sampler2D u_NormalSampler;
-layout(set = 0, binding = 3) uniform sampler2D u_RoughnessMetallicSampler;
-layout(set = 0, binding = 4) uniform sampler2D u_DirectionalShadowMap;
-layout(set = 0, binding = 5) uniform samplerCube[5] u_PointShadowMap;
+// Bindless material textures: every distinct texture of the scene's PBR meshes. Each draw pushes the indices of its
+// mesh's three. An index is the same for the whole draw (dynamically uniform), so it needs no nonuniformEXT.
+layout(set = 0, binding = 1) uniform sampler2D u_MaterialTextures[];
+layout(set = 0, binding = 2) uniform sampler2D u_DirectionalShadowMap;
+layout(set = 0, binding = 3) uniform samplerCube[5] u_PointShadowMap;
+
+// Right after the vertex shader's model matrix (bytes 0-63).
+layout(push_constant) uniform MaterialTextureIndices
+{
+    layout(offset = 64) uint u_AlbedoIndex;
+    uint u_NormalIndex;
+    uint u_RoughnessMetallicIndex;
+};
 
 
 layout(location = 0) out vec4 FragColor;
@@ -40,7 +49,7 @@ const float PI = 3.14159265359;
 
 vec3 getNormalFromMap()
 {
-    vec3 tangentNormal = texture(u_NormalSampler, v_UV).xyz * 2.0 - 1.0;
+    vec3 tangentNormal = texture(u_MaterialTextures[u_NormalIndex], v_UV).xyz * 2.0 - 1.0;
     
     vec3 Q1  = dFdx(v_Pos);
     vec3 Q2  = dFdy(v_Pos);
@@ -255,12 +264,12 @@ const vec4 v05 = vec4(0.5,0.5,0.5,0.5);
 void main()
 {		
    // -------Sample the PBR textures here--------- 
-   vec3 albedo = pow(texture(u_DiffuseSampler, v_UV).rgb, vec3(2.2));
-   vec3 roughnessMetallicTex = texture(u_RoughnessMetallicSampler, v_UV).rgb;
+   vec3 albedo = pow(texture(u_MaterialTextures[u_AlbedoIndex], v_UV).rgb, vec3(2.2));
+   vec3 roughnessMetallicTex = texture(u_MaterialTextures[u_RoughnessMetallicIndex], v_UV).rgb;
    
    
    // -------Sample the normals from the normal map---------
-   vec3 normal = texture(u_NormalSampler, v_UV).rgb;
+   vec3 normal = texture(u_MaterialTextures[u_NormalIndex], v_UV).rgb;
    normal = normal * 2.0 - 1.0;
 
    //normal = v_Normal;

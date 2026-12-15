@@ -42,6 +42,12 @@ DeviceRequirements ResolveDeviceRequirementsFor(RendererType InRendererType)
             requirements.Features.Core.features.samplerAnisotropy = VK_TRUE;
             requirements.Features.Core.features.geometryShader    = VK_TRUE; // point-light shadow cubemap pass
             requirements.Features.Vulkan13.dynamicRendering       = VK_TRUE;
+            // Bindless PBR material textures: one array of every material texture, indexed per draw by a push
+            // constant. Unsized in GLSL (runtime array) and only partly filled (partially bound). The index is the
+            // same for the whole draw (dynamically uniform), so non-uniform indexing isn't needed.
+            requirements.Features.Core.features.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
+            requirements.Features.Vulkan12.runtimeDescriptorArray                      = VK_TRUE;
+            requirements.Features.Vulkan12.descriptorBindingPartiallyBound             = VK_TRUE;
             return requirements;
 
         case RendererType::PathTracer:

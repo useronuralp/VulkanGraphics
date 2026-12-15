@@ -25,10 +25,9 @@ class Engine
     void        SetScene(const Ref<Scene>& InScene);
 
     // Model loading
-    Ref<Model> LoadPBRModel(const std::string& InPath, LoadingFlags InFlags);
-    Ref<Model> LoadSimpleModel(const std::string& InPath, LoadingFlags InFlags);
-    Ref<Model> LoadSkyboxModel(const float* InVertices, uint32_t InVertexCount, const std::vector<std::string>& InFaces);
-    Ref<Model> LoadDebugModel(const float* InVertices, uint32_t InVertexCount);
+    Ref<Model> LoadModel(const std::string& InPath, LoadingFlags InFlags);
+    Ref<Model> LoadModel(const float* InVertices, uint32_t InVertexCount, const std::vector<std::string>& InFaces);
+    Ref<Model> LoadModel(const float* InVertices, uint32_t InVertexCount);
 
     // Texture loading
     Ref<Image> LoadTexture(const std::string& InPath);

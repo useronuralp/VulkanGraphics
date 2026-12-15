@@ -28,6 +28,7 @@ static bool ValidateFeatureSupport(VkPhysicalDevice InPhysicalDevice, const Devi
     CHECK_FEATURE(Core.features.samplerAnisotropy);
     CHECK_FEATURE(Core.features.geometryShader);
     CHECK_FEATURE(Core.features.shaderInt64);
+    CHECK_FEATURE(Core.features.shaderSampledImageArrayDynamicIndexing);
     CHECK_FEATURE(Vulkan12.bufferDeviceAddress);
     CHECK_FEATURE(Vulkan12.runtimeDescriptorArray);
     CHECK_FEATURE(Vulkan12.shaderSampledImageArrayNonUniformIndexing);

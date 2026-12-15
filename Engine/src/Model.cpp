@@ -306,28 +306,12 @@ Ref<Image> Model::LoadMaterialTextures(aiMaterial* InMat, aiTextureType InType, 
     return textureOut;
 }
 
-void Model::DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout)
+void Model::DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet)
 {
     VkDeviceSize vertexOffset = 0;
     VkDeviceSize indexOffset  = 0;
 
-    for (Mesh* mesh : _Meshes)
-    {
-        vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &mesh->GetDescriptorSet(), 0, nullptr);
-        vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
-        vkCmdBindIndexBuffer(InCmd, _IBO->GetVKBuffer(), indexOffset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(InCmd, mesh->GetIndexCount(), 1, 0, 0, 0);
-
-        vertexOffset += mesh->GetFloatCount() * sizeof(float);
-        indexOffset += mesh->GetIndexCount() * sizeof(uint32_t);
-    }
-}
-
-void Model::DrawGeometry(const VkCommandBuffer& InCmd)
-{
-    VkDeviceSize vertexOffset = 0;
-    VkDeviceSize indexOffset  = 0;
-
+    vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &descSet, 0, nullptr);
     for (Mesh* mesh : _Meshes)
     {
         vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
@@ -339,10 +323,30 @@ void Model::DrawGeometry(const VkCommandBuffer& InCmd)
     }
 }
 
-void Model::Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout)
+void Model::DrawGeometry(const VkCommandBuffer& InCmd, const std::function<void(const Mesh&)>& InBeforeEachMesh)
 {
     VkDeviceSize vertexOffset = 0;
-    vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &_Meshes[0]->GetDescriptorSet(), 0, nullptr);
+    VkDeviceSize indexOffset  = 0;
+
+    for (Mesh* mesh : _Meshes)
+    {
+        if (InBeforeEachMesh)
+        {
+            InBeforeEachMesh(*mesh);
+        }
+        vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
+        vkCmdBindIndexBuffer(InCmd, _IBO->GetVKBuffer(), indexOffset, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(InCmd, mesh->GetIndexCount(), 1, 0, 0, 0);
+
+        vertexOffset += mesh->GetFloatCount() * sizeof(float);
+        indexOffset += mesh->GetIndexCount() * sizeof(uint32_t);
+    }
+}
+
+void Model::Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet)
+{
+    VkDeviceSize vertexOffset = 0;
+    vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &descSet, 0, nullptr);
     vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
     vkCmdDraw(InCmd, 36, 1, 0, 0);
 }
