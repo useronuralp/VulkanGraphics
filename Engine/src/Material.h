@@ -10,7 +10,7 @@ class DescriptorSetLayout;
 class Material
 {
    public:
-    Material(const std::string& InName, Ref<Pipeline> InPipeline, Ref<DescriptorSetLayout> InLayout);
+    Material(const std::string& InName, Ref<Pipeline> InPipeline);
 
     void                     Bind(VkCommandBuffer InCmd);
     Ref<Pipeline>            GetPipeline() const;
@@ -21,5 +21,4 @@ class Material
    private:
     std::string              _Name;
     Ref<Pipeline>            _Pipeline;
-    Ref<DescriptorSetLayout> _Layout;
 };

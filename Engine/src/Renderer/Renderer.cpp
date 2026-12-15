@@ -279,13 +279,13 @@ void VulkanRendererBase::HandleWindowResize(VkResult InResult)
 VulkanForwardRenderer::VulkanForwardRenderer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera)
     : VulkanRendererBase(InContext, InSwapchain, InCamera)
 {
+    CreateDescriptorSetLayouts();
 }
 
 void VulkanForwardRenderer::OnResize()
 {
     CreateHDRFramebuffer();
     CreateBokehFramebuffer();
-    SetupBokehPassPipeline();
 
     bloomAgent = make_s<Bloom>();
     bloomAgent->ConnectImageResourceToAddBloomTo(HDRColorImage, _CloudPass);
@@ -294,20 +294,11 @@ void VulkanForwardRenderer::OnResize()
     vkDestroySampler(_Context.GetDevice()->GetVKDevice(), bokehPassDepthSampler, nullptr);
     vkDestroySampler(_Context.GetDevice()->GetVKDevice(), bokehPassSceneSampler, nullptr);
 
-    finalPassSampler = Utils::CreateSampler(bokehPassImage, ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
-    Utils::UpdateDescriptorSet(finalPassDescriptorSet, finalPassSampler, bokehPassImage->GetImageView(), 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    WriteDescriptorSets();
     // The final pass now samples the DoF output whatever the checkbox says. Record that, so the next frame's
     // ApplyDepthOfFieldSetting switches it back to the bloom output if DoF is off (otherwise it would sample a
     // bokeh image nothing writes any more).
     _DepthOfFieldWired = true;
-
-    bokehPassSceneSampler =
-        Utils::CreateSampler(bloomAgent->GetPostProcessedImage(), ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
-    Utils::UpdateDescriptorSet(
-        bokehDescriptorSet, bokehPassSceneSampler, bloomAgent->GetPostProcessedImage()->GetImageView(), 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-    bokehPassDepthSampler = Utils::CreateSampler(HDRDepthImage, ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
-    Utils::UpdateDescriptorSet(bokehDescriptorSet, bokehPassDepthSampler, HDRDepthImage->GetImageView(), 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
 }
 
 Ref<Model> VulkanForwardRenderer::LoadPBRModel(const std::string& InPath, LoadingFlags InFlags)
@@ -401,55 +392,10 @@ void VulkanForwardRenderer::Init()
     pointShadowMaps.resize(POINT_LIGHT_COUNT);
     _PointShadowMapFramebuffers.resize(POINT_LIGHT_COUNT);
 
-    std::vector<DescriptorBinding> hdrLayout{
-        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5, VK_SHADER_STAGE_FRAGMENT_BIT },
-    };
-
-    std::vector<DescriptorBinding> SkyboxLayout{
-        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
-        { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-    };
-
-    std::vector<DescriptorBinding> ParticleSystemLayout{
-        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
-        { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-    };
-
-    std::vector<DescriptorBinding> SwapchainLayout{
-        { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-    };
-
-    std::vector<DescriptorBinding> EmissiveLayout{
-        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
-    };
-
-    std::vector<DescriptorBinding> CubeLayout{
-        { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
-    };
-
-    std::vector<DescriptorBinding> BokehPassLayout{
-        { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-        { 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
-    };
-
-    particleSystemLayout = make_s<DescriptorSetLayout>(ParticleSystemLayout);
-    skyboxLayout         = make_s<DescriptorSetLayout>(SkyboxLayout);
-    cubeLayout           = make_s<DescriptorSetLayout>(CubeLayout);
-    PBRLayout            = make_s<DescriptorSetLayout>(hdrLayout);
-    swapchainLayout      = make_s<DescriptorSetLayout>(SwapchainLayout);
-    emissiveLayout       = make_s<DescriptorSetLayout>(EmissiveLayout);
-    bokehPassLayout      = make_s<DescriptorSetLayout>(BokehPassLayout);
-
     Utils::CreateVKBuffer(
         sizeof(GlobalParametersUBO),
         VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
-        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT,
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT,
         globalParametersUBOBuffer,
         globalParametersUBOBufferMemory);
     vkMapMemory(device, globalParametersUBOBufferMemory, 0, sizeof(GlobalParametersUBO), 0, &mappedGlobalParametersModelUBOBuffer);
@@ -460,25 +406,12 @@ void VulkanForwardRenderer::Init()
     for (int i = 0; i < POINT_LIGHT_COUNT; i++)
     {
         pointShadowMaps[i] = make_s<Image>(
-            POUNT_SHADOW_DIM,
-            POUNT_SHADOW_DIM,
+            POINT_SHADOW_DIM,
+            POINT_SHADOW_DIM,
             VK_FORMAT_D32_SFLOAT,
             (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT),
             ImageType::DEPTH_CUBEMAP);
     }
-
-    VkDescriptorSetAllocateInfo allocInfo{};
-    allocInfo.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    allocInfo.descriptorPool     = pool->GetDescriptorPool();
-    allocInfo.descriptorSetCount = 1;
-    allocInfo.pSetLayouts        = &swapchainLayout->GetDescriptorLayout();
-
-    VkResult rslt                = vkAllocateDescriptorSets(device, &allocInfo, &finalPassDescriptorSet);
-    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
-
-    allocInfo.pSetLayouts = &bokehPassLayout->GetDescriptorLayout();
-    rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &bokehDescriptorSet);
-    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
 
     CreateSwapchainRenderPass();
     CreateHDRRenderPass();
@@ -500,10 +433,10 @@ void VulkanForwardRenderer::Init()
     SetupParticleSystemPipeline();
     SetupBokehPassPipeline();
 
-    pbrMaterial                          = make_s<Material>("PBR", pipeline, PBRLayout);
-    emissiveMaterial                     = make_s<Material>("Emissive", EmissiveObjectPipeline, emissiveLayout);
-    skyboxMaterial                       = make_s<Material>("Skybox", skyboxPipeline, skyboxLayout);
-    cubeMaterial                         = make_s<Material>("Cube", cubePipeline, cubeLayout);
+    pbrMaterial                          = make_s<Material>("PBR", pipeline);
+    emissiveMaterial                     = make_s<Material>("Emissive", EmissiveObjectPipeline);
+    skyboxMaterial                       = make_s<Material>("Skybox", skyboxPipeline);
+    cubeMaterial                         = make_s<Material>("Cube", cubePipeline);
 
     std::vector<VkImageView> attachments = { directionalShadowMapImage->GetImageView() };
     _DirectionalShadowMapFramebuffer     = make_s<Framebuffer>(_ShadowMapRenderPass->GetHandle(), attachments, SHADOW_DIM, SHADOW_DIM);
@@ -514,7 +447,7 @@ void VulkanForwardRenderer::Init()
     {
         attachments                    = { pointShadowMaps[i]->GetImageView() };
 
-        _PointShadowMapFramebuffers[i] = make_s<Framebuffer>(_PointShadowRenderPass->GetHandle(), attachments, POUNT_SHADOW_DIM, POUNT_SHADOW_DIM, 6);
+        _PointShadowMapFramebuffers[i] = make_s<Framebuffer>(_PointShadowRenderPass->GetHandle(), attachments, POINT_SHADOW_DIM, POINT_SHADOW_DIM, 6);
     }
 
     // UBO constants
@@ -531,12 +464,122 @@ void VulkanForwardRenderer::Init()
     CreateCommandBuffers();
 
     // ── Post Processing ─────────────────────────────────────
-
     bloomAgent = make_s<Bloom>();
     bloomAgent->ConnectImageResourceToAddBloomTo(HDRColorImage, _CloudPass);
 
+    // Descriptor Set setup.
+    AllocateDescriptorSets();
+    WriteDescriptorSets();
+}
+
+void VulkanForwardRenderer::CreateDescriptorSetLayouts()
+{
+    if (NOT PBRLayout)
+    {
+        std::vector<DescriptorBinding> hdrLayout{
+            { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 3, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 4, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 5, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 5, VK_SHADER_STAGE_FRAGMENT_BIT },
+        };
+        PBRLayout = make_s<DescriptorSetLayout>(hdrLayout);
+    }
+
+    if (NOT swapchainLayout)
+    {
+        std::vector<DescriptorBinding> SwapchainLayout{
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+        };
+        swapchainLayout = make_s<DescriptorSetLayout>(SwapchainLayout);
+    }
+
+    if (NOT shadowLayout)
+    {
+        std::vector<DescriptorBinding> shadowBindings{
+            { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT }
+        };
+        shadowLayout = make_s<DescriptorSetLayout>(shadowBindings);
+    }
+
+    if (NOT skyboxLayout)
+    {
+        std::vector<DescriptorBinding> SkyboxLayout{
+            { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+        };
+
+        skyboxLayout = make_s<DescriptorSetLayout>(SkyboxLayout);
+    }
+
+    if (NOT cubeLayout)
+    {
+        std::vector<DescriptorBinding> CubeLayout{
+            { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
+        };
+
+        cubeLayout = make_s<DescriptorSetLayout>(CubeLayout);
+    }
+
+    if (NOT particleSystemLayout)
+    {
+        std::vector<DescriptorBinding> ParticleSystemLayout{
+            { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+        };
+        particleSystemLayout = make_s<DescriptorSetLayout>(ParticleSystemLayout);
+    }
+
+    if (NOT emissiveLayout)
+    {
+        std::vector<DescriptorBinding> EmissiveLayout{
+            { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT },
+        };
+        emissiveLayout = make_s<DescriptorSetLayout>(EmissiveLayout);
+    }
+
+    // OnResize calls this again. Keep the layout bokehDescriptorSet was allocated with.
+    if (NOT bokehPassLayout)
+    {
+        std::vector<DescriptorBinding> BokehPassLayout{
+            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+            { 2, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT },
+        };
+        bokehPassLayout = make_s<DescriptorSetLayout>(BokehPassLayout);
+    }
+}
+
+void VulkanForwardRenderer::AllocateDescriptorSets()
+{
+    auto device = _Context.GetDevice()->GetVKDevice();
+
+    VkDescriptorSetAllocateInfo allocInfo{};
+    allocInfo.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    allocInfo.descriptorPool     = pool->GetDescriptorPool();
+    allocInfo.descriptorSetCount = 1;
+    allocInfo.pSetLayouts        = &swapchainLayout->GetDescriptorLayout();
+
+    VkResult rslt                = vkAllocateDescriptorSets(device, &allocInfo, &finalPassDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+
+    allocInfo.pSetLayouts = &shadowLayout->GetDescriptorLayout();
+    rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &shadowDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+
+    allocInfo.pSetLayouts = &bokehPassLayout->GetDescriptorLayout();
+    rslt                  = vkAllocateDescriptorSets(device, &allocInfo, &bokehDescriptorSet);
+    ENSURE(rslt == VK_SUCCESS, "Failed to allocate descriptor sets!");
+}
+
+void VulkanForwardRenderer::WriteDescriptorSets()
+{
     finalPassSampler = Utils::CreateSampler(bokehPassImage, ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
     Utils::UpdateDescriptorSet(finalPassDescriptorSet, finalPassSampler, bokehPassImage->GetImageView(), 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+
+    // Fills the shadow pass descriptor set with the global parameters UBO.
+    Utils::UpdateDescriptorSet(shadowDescriptorSet, globalParametersUBOBuffer, 0, sizeof(GlobalParametersUBO), 0);
 
     bokehPassSceneSampler =
         Utils::CreateSampler(bloomAgent->GetPostProcessedImage(), ImageType::COLOR, VK_FILTER_LINEAR, VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
@@ -558,14 +601,13 @@ void VulkanForwardRenderer::SetupPBRPipeline()
                    .SetFragmentShader("assets/shaders/PBRShaderFRAG.spv")
                    .AddPushConstant(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4))
                    .SetVertexBindings({ { 0, sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(glm::vec3) * 3, VK_VERTEX_INPUT_RATE_VERTEX } })
-                   .SetVertexAttributes(
-                       {
-                           { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
-                           { 1, 0, VK_FORMAT_R32G32_SFLOAT, sizeof(glm::vec3) },
-                           { 2, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(glm::vec3) + sizeof(glm::vec2) },
-                           { 3, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(glm::vec3) },
-                           { 4, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(glm::vec3) * 2 },
-                       })
+                   .SetVertexAttributes({
+                       { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 },
+                       { 1, 0, VK_FORMAT_R32G32_SFLOAT, sizeof(glm::vec3) },
+                       { 2, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(glm::vec3) + sizeof(glm::vec2) },
+                       { 3, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(glm::vec3) },
+                       { 4, 0, VK_FORMAT_R32G32B32_SFLOAT, sizeof(glm::vec3) + sizeof(glm::vec2) + sizeof(glm::vec3) * 2 },
+                   })
                    .Build();
 }
 
@@ -582,7 +624,7 @@ void VulkanForwardRenderer::SetupShadowPassPipeline()
 {
     shadowPassPipeline = PipelineBuilder(_Context)
                              .SetRenderPass(_ShadowMapRenderPass->GetHandle())
-                             .SetDescriptorSetLayout(PBRLayout)
+                             .SetDescriptorSetLayout(shadowLayout)
                              .SetVertexShader("assets/shaders/shadowPassVERT.spv")
                              .SetDepthBias(1.25f, 0.0f, 1.75f)
                              .SetBlending(VK_FALSE)
@@ -597,12 +639,12 @@ void VulkanForwardRenderer::SetupPointShadowPassPipeline()
 {
     pointShadowPassPipeline = PipelineBuilder(_Context)
                                   .SetRenderPass(_PointShadowRenderPass->GetHandle())
-                                  .SetDescriptorSetLayout(PBRLayout)
+                                  .SetDescriptorSetLayout(shadowLayout)
                                   .SetVertexShader("assets/shaders/pointShadowPassVERT.spv")
                                   .SetFragmentShader("assets/shaders/pointShadowPassFRAG.spv")
                                   .SetGeometryShader("assets/shaders/pointShadowPassGEOM.spv")
                                   .SetBlending(VK_FALSE)
-                                  .SetFixedViewport(POUNT_SHADOW_DIM, POUNT_SHADOW_DIM)
+                                  .SetFixedViewport(POINT_SHADOW_DIM, POINT_SHADOW_DIM)
                                   .SetDepthBias(1.25, 0.0, 1.75)
                                   .AddPushConstant(VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4))
                                   .AddPushConstant(VK_SHADER_STAGE_GEOMETRY_BIT, sizeof(glm::mat4), sizeof(glm::vec4))
@@ -653,18 +695,17 @@ void VulkanForwardRenderer::SetupParticleSystemPipeline()
                                  .SetAlphaBlendFactors(VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO)
                                  .AddPushConstant(VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(glm::vec4))
                                  .SetVertexBindings({ { 0, sizeof(Particle), VK_VERTEX_INPUT_RATE_VERTEX } })
-                                 .SetVertexAttributes(
-                                     {
-                                         { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Particle, Position) },
-                                         { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Particle, Color) },
-                                         { 2, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, Alpha) },
-                                         { 3, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, SizeRadius) },
-                                         { 4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, Rotation) },
-                                         { 5, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, RowOffset) },
-                                         { 6, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, ColumnOffset) },
-                                         { 7, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, RowCellSize) },
-                                         { 8, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, ColumnCellSize) },
-                                     })
+                                 .SetVertexAttributes({
+                                     { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Particle, Position) },
+                                     { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Particle, Color) },
+                                     { 2, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, Alpha) },
+                                     { 3, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, SizeRadius) },
+                                     { 4, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, Rotation) },
+                                     { 5, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, RowOffset) },
+                                     { 6, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, ColumnOffset) },
+                                     { 7, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, RowCellSize) },
+                                     { 8, 0, VK_FORMAT_R32_SFLOAT, offsetof(Particle, ColumnCellSize) },
+                                 })
                                  .Build();
 }
 void VulkanForwardRenderer::SetupEmissiveObjectPipeline()
@@ -678,6 +719,19 @@ void VulkanForwardRenderer::SetupEmissiveObjectPipeline()
                                  .SetVertexBindings({ { 0, sizeof(glm::vec3), VK_VERTEX_INPUT_RATE_VERTEX } })
                                  .SetVertexAttributes({ { 0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0 } })
                                  .Build();
+}
+
+void VulkanForwardRenderer::SetupBokehPassPipeline()
+{
+    bokehPassPipeline = PipelineBuilder(_Context)
+                            .SetRenderPass(bokehRenderPass->GetHandle())
+                            .SetDescriptorSetLayout(bokehPassLayout)
+                            .SetVertexShader("assets/shaders/quadRenderVERT.spv")
+                            .SetFragmentShader("assets/shaders/bokehPassFRAG.spv")
+                            .SetDepthTest(VK_FALSE)
+                            .SetDepthWrite(VK_FALSE)
+                            //.SetFixedViewport(bokehPassFramebuffer->GetWidth(), bokehPassFramebuffer->GetHeight())
+                            .Build();
 }
 
 void VulkanForwardRenderer::CreateHDRRenderPass()
@@ -779,18 +833,6 @@ void VulkanForwardRenderer::DisableDepthOfField()
         finalPassDescriptorSet, finalPassSampler, bloomAgent->GetPostProcessedImage()->GetImageView(), 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-void VulkanForwardRenderer::SetupBokehPassPipeline()
-{
-    bokehPassPipeline = PipelineBuilder(_Context)
-                            .SetRenderPass(bokehRenderPass->GetHandle())
-                            .SetDescriptorSetLayout(bokehPassLayout)
-                            .SetVertexShader("assets/shaders/quadRenderVERT.spv")
-                            .SetFragmentShader("assets/shaders/bokehPassFRAG.spv")
-                            .SetDepthTest(VK_FALSE)
-                            .SetDepthWrite(VK_FALSE)
-                            .SetFixedViewport(bokehPassFramebuffer->GetWidth(), bokehPassFramebuffer->GetHeight())
-                            .Build();
-}
 void VulkanForwardRenderer::CreateBokehRenderPass()
 {
     RenderPass::AttachmentInfo colorAttachment{
@@ -952,12 +994,13 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                 {
                     _ShadowMapRenderPass->Begin(cmd, *_DirectionalShadowMapFramebuffer, "Directional Shadow Pass");
                     CommandBuffer::BindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPassPipeline);
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPassPipeline->GetPipelineLayout(), 0, 1, &shadowDescriptorSet, 0, nullptr);
 
                     for (const auto caster : shadowCasters)
                     {
                         glm::mat4 transform = caster->GetTransform();
                         CommandBuffer::PushConstants(cmd, shadowPassPipeline->GetPipelineLayout(), VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(glm::mat4), &transform);
-                        caster->GetModel()->DrawIndexed(cmd, shadowPassPipeline->GetPipelineLayout());
+                        caster->GetModel()->DrawGeometry(cmd);
                     }
 
                     _ShadowMapRenderPass->End(cmd);
@@ -968,7 +1011,7 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
         for (int i = 0; i < POINT_LIGHT_COUNT; i++)
         {
             auto* res = _Graph->CreateTexture(
-                "PointShadow_" + std::to_string(i), pointShadowMaps[i]->GetVKImage(), VK_FORMAT_D32_SFLOAT, POUNT_SHADOW_DIM, POUNT_SHADOW_DIM, false);
+                "PointShadow_" + std::to_string(i), pointShadowMaps[i]->GetVKImage(), VK_FORMAT_D32_SFLOAT, POINT_SHADOW_DIM, POINT_SHADOW_DIM, false);
             pointShadowArray.push_back(res);
         }
 
@@ -984,6 +1027,8 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                     {
                         _PointShadowRenderPass->Begin(cmd, *_PointShadowMapFramebuffers[i], (std::string("Point Shadow Pass") + std::to_string(i)).c_str());
                         CommandBuffer::BindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pointShadowPassPipeline);
+                        vkCmdBindDescriptorSets(
+                            cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pointShadowPassPipeline->GetPipelineLayout(), 0, 1, &shadowDescriptorSet, 0, nullptr);
 
                         glm::vec3 position = glm::vec3(
                             globalParametersUBO.pointLightPositions[i].x, globalParametersUBO.pointLightPositions[i].y, globalParametersUBO.pointLightPositions[i].z);
@@ -1025,7 +1070,7 @@ void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
                                 sizeof(glm::mat4) + sizeof(glm::vec4),
                                 sizeof(glm::vec4) * 2,
                                 &pc);
-                            caster->GetModel()->DrawIndexed(cmd, pointShadowPassPipeline->GetPipelineLayout());
+                            caster->GetModel()->DrawGeometry(cmd);
                         }
 
                         _PointShadowRenderPass->End(cmd);

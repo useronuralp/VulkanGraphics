@@ -47,7 +47,7 @@ MaterialParams ReadMaterialParams(const aiMaterial* InMaterial)
 
     // Assimp always writes the metallic factor for glTF (default 1). A format without one isn't metallic-roughness
     // at all, so treat it as a plain dielectric.
-    float value = 0.0f;
+    float value           = 0.0f;
     params.MetallicFactor = InMaterial->Get(AI_MATKEY_METALLIC_FACTOR, value) == AI_SUCCESS ? value : 0.0f;
     if (InMaterial->Get(AI_MATKEY_ROUGHNESS_FACTOR, value) == AI_SUCCESS)
     {
@@ -311,15 +311,31 @@ void Model::DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& In
     VkDeviceSize vertexOffset = 0;
     VkDeviceSize indexOffset  = 0;
 
-    for (int i = 0; i < _Meshes.size(); i++)
+    for (Mesh* mesh : _Meshes)
     {
-        vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &_Meshes[i]->GetDescriptorSet(), 0, nullptr);
+        vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &mesh->GetDescriptorSet(), 0, nullptr);
         vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
         vkCmdBindIndexBuffer(InCmd, _IBO->GetVKBuffer(), indexOffset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(InCmd, _Meshes[i]->GetIndexCount(), 1, 0, 0, 0);
+        vkCmdDrawIndexed(InCmd, mesh->GetIndexCount(), 1, 0, 0, 0);
 
-        vertexOffset += _Meshes[i]->GetFloatCount() * sizeof(float);
-        indexOffset += _Meshes[i]->GetIndexCount() * sizeof(uint32_t);
+        vertexOffset += mesh->GetFloatCount() * sizeof(float);
+        indexOffset += mesh->GetIndexCount() * sizeof(uint32_t);
+    }
+}
+
+void Model::DrawGeometry(const VkCommandBuffer& InCmd)
+{
+    VkDeviceSize vertexOffset = 0;
+    VkDeviceSize indexOffset  = 0;
+
+    for (Mesh* mesh : _Meshes)
+    {
+        vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
+        vkCmdBindIndexBuffer(InCmd, _IBO->GetVKBuffer(), indexOffset, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(InCmd, mesh->GetIndexCount(), 1, 0, 0, 0);
+
+        vertexOffset += mesh->GetFloatCount() * sizeof(float);
+        indexOffset += mesh->GetIndexCount() * sizeof(uint32_t);
     }
 }
 

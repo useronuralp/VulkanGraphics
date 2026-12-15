@@ -29,7 +29,7 @@ enum LoadingFlags;
 
 #define MAX_POINT_LIGHT_COUNT 10
 #define SHADOW_DIM            10000
-#define POUNT_SHADOW_DIM      1000
+#define POINT_SHADOW_DIM      1000
 
 class RendererInterface
 {
@@ -184,6 +184,7 @@ class VulkanForwardRenderer : public VulkanRendererBase
     Ref<DescriptorSetLayout> swapchainLayout;
     Ref<DescriptorSetLayout> emissiveLayout;
     Ref<DescriptorSetLayout> PBRLayout;
+    Ref<DescriptorSetLayout> shadowLayout;
     Ref<DescriptorSetLayout> skyboxLayout;
     Ref<DescriptorSetLayout> cubeLayout;
     Ref<DescriptorSetLayout> particleSystemLayout;
@@ -229,6 +230,7 @@ class VulkanForwardRenderer : public VulkanRendererBase
     Ref<Bloom>      bloomAgent;
     VkSampler       finalPassSampler;
     VkDescriptorSet finalPassDescriptorSet;
+    VkDescriptorSet shadowDescriptorSet;
 
     glm::mat4 directionalLightProjectionMatrix = glm::perspective(glm::radians(45.0f), 1.0f, directionalNearPlane, directionalFarPlane);
     glm::mat4 pointLightProjectionMatrix       = glm::perspective(glm::radians(90.0f), 1.0f, pointNearPlane, pointFarPlane);
@@ -260,6 +262,10 @@ class VulkanForwardRenderer : public VulkanRendererBase
     void EnableDepthOfField();
     void DisableDepthOfField();
     void SyncLightsToUBO();
+
+    void CreateDescriptorSetLayouts();
+    void AllocateDescriptorSets();
+    void WriteDescriptorSets();
 
    public:
     VulkanForwardRenderer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera);

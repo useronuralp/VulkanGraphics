@@ -4,7 +4,7 @@
 #include "Material.h"
 #include "Pipeline.h"
 
-Material::Material(const std::string& InName, Ref<Pipeline> InPipeline, Ref<DescriptorSetLayout> InLayout) : _Name(InName), _Pipeline(InPipeline), _Layout(InLayout)
+Material::Material(const std::string& InName, Ref<Pipeline> InPipeline) : _Name(InName), _Pipeline(InPipeline)
 {
 }
 
@@ -20,7 +20,7 @@ Ref<Pipeline> Material::GetPipeline() const
 
 Ref<DescriptorSetLayout> Material::GetLayout() const
 {
-    return _Layout;
+    return _Pipeline->GetDescriptorSetLayout();
 }
 
 VkPipelineLayout Material::GetPipelineLayout() const

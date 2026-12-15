@@ -35,6 +35,12 @@ VkPipelineLayout Pipeline::GetPipelineLayout() const
     return _PipelineLayout;
 }
 
+// Needed when creating materials. Because unfiform and shader data is stored in descriptor set layout.
+Ref<DescriptorSetLayout> Pipeline::GetDescriptorSetLayout() const
+{
+    return _Config.DescriptorSetLayout;
+}
+
 void Pipeline::Init()
 {
     // ------------------------------------------------------------------------

@@ -65,6 +65,7 @@ class Model
     uint32_t GetVertexStride() const;
 
     void DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
+    void DrawGeometry(const VkCommandBuffer& InCmd);
     void Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout);
 
    private:
@@ -84,7 +85,7 @@ class Model
 
     VertexLayout _VertexLayout;
     std::string  _FullPath;
-    std::string _Directory;
+    std::string  _Directory;
 
     Ref<Image> _DefaultAlbedo;
     Ref<Image> _DefaultNormal;

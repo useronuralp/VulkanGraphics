@@ -42,8 +42,9 @@ class Pipeline
     ~Pipeline();
     void Resize();
 
-    VkPipeline       GetHandle() const;
-    VkPipelineLayout GetPipelineLayout() const;
+    VkPipeline               GetHandle() const;
+    VkPipelineLayout         GetPipelineLayout() const;
+    Ref<DescriptorSetLayout> GetDescriptorSetLayout() const;
 
    private:
     void           Init();
