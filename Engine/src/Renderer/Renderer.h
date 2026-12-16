@@ -273,7 +273,6 @@ class VulkanForwardRenderer : public VulkanRendererBase
     void AllocateDescriptorSets();
     void WriteDescriptorSets();
     void CreatePBRSamplers();
-    void WritePBRMaterialTextures();
 
    public:
     VulkanForwardRenderer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera);

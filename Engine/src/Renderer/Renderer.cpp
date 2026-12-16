@@ -12,7 +12,6 @@
 #include "LightObject.h"
 #include "Material.h"
 #include "Mesh.h"
-#include "MeshBindingHelper.h"
 #include "Model.h"
 #include "ParticleSystem.h"
 #include "PhysicalDevice.h"
@@ -352,14 +351,56 @@ void VulkanForwardRenderer::SetScene(const Ref<Scene>& InScene)
     // Call parent functionality here just in case. Maybe we'd like to implement something like a `Super` in Unreal Engine at some point.
     VulkanRendererBase::SetScene(InScene);
 
-    // The writes below change descriptor sets that frames still in flight may be using.
+    // Following code preps the scene objects for rendering, including creating the bindless texture array for PBR materials.
     vkDeviceWaitIdle(_Context.GetDevice()->GetVKDevice());
 
-    WritePBRMaterialTextures();
+    _PBRTextures.clear();
+    _PBRTextureIndices.clear();
+
+    std::unordered_map<const Image*, uint32_t> textureIndices;
+    auto                                       textureIndex = [&](const Ref<Image>& InImage) -> uint32_t
+    {
+        ENSURE(InImage != nullptr, "Every PBR mesh needs its three material textures (the loader supplies fallbacks).");
+        auto [entry, inserted] = textureIndices.try_emplace(InImage.get(), static_cast<uint32_t>(_PBRTextures.size()));
+        if (inserted)
+        {
+            _PBRTextures.push_back(InImage);
+        }
+        return entry->second;
+    };
+
+    for (const Ref<StaticMeshObject>& object : _Scene->GetMeshObjects())
+    {
+        // Objects that share a Model share its meshes, so only the first one adds them.
+        for (const Mesh* mesh : object->GetModel()->GetMeshes())
+        {
+            if (NOT _PBRTextureIndices.contains(mesh))
+            {
+                _PBRTextureIndices[mesh] = { textureIndex(mesh->GetAlbedo()), textureIndex(mesh->GetNormals()), textureIndex(mesh->GetRoughnessMetallic()) };
+            }
+        }
+    }
+    ENSURE(_PBRTextures.size() <= kMaxPBRTextures, "More distinct PBR material textures than the bindless array holds (kMaxPBRTextures).");
+
+    for (uint32_t i = 0; i < _PBRTextures.size(); i++)
+    {
+        Utils::UpdateDescriptorSet(PBRDescriptorSet, _PBRTextureSampler, _PBRTextures[i]->GetImageView(), 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, i);
+    }
 
     if (_Scene->GetSkybox())
     {
-        MeshBinding::BindSkybox(_Scene->GetSkybox()->GetModel()->GetMeshes()[0], skyboxDescriptorSet, globalParametersUBOBuffer);
+        // Binding 0: UBO (view matrix)
+        Utils::UpdateDescriptorSet(skyboxDescriptorSet, globalParametersUBOBuffer, sizeof(glm::mat4), sizeof(glm::mat4), 0);
+
+        // Binding 1: Cubemap sampler
+        VkSampler sampler = Utils::CreateCubemapSampler();
+        Utils::UpdateDescriptorSet(
+            skyboxDescriptorSet,
+            sampler,
+            _Scene->GetSkybox()->GetModel()->GetMeshes()[0]->GetCubemapTexture()->GetImageView(),
+            1,
+            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        _Scene->GetSkybox()->GetModel()->GetMeshes()[0]->AddSampler(sampler);
     }
 }
 
@@ -376,11 +417,12 @@ void VulkanForwardRenderer::Init()
             VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER });
 
     // Exactly what PBRLayout needs, for its one set: the UBO, the material texture array and the shadow maps.
-    _PBRDescriptorPool = make_s<DescriptorPool>(
+    const int shadowMapCount = 1 + POINT_LIGHT_COUNT;
+    _PBRDescriptorPool       = make_s<DescriptorPool>(
         1,
         std::vector<VkDescriptorPoolSize>{
             { VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1 },
-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPBRTextures + 1 + POINT_LIGHT_COUNT },
+            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPBRTextures + shadowMapCount },
         });
 
     auto extent = _Context.GetSurface()->GetVKExtent();
@@ -478,8 +520,8 @@ void VulkanForwardRenderer::CreateDescriptorSetLayouts()
     if (NOT PBRLayout)
     {
         // Binding 1 is the bindless material texture array: every distinct texture of the scene's mesh objects, indexed
-        // per mesh by push constants. It's sized for the worst case and PARTIALLY_BOUND: only the scene's textures get
-        // written, and the shader only ever indexes those.
+        // per mesh by push constants. It's sized for the worst case. It is PARTIALLY_BOUND which means we can have an array on the gpu side that can be half empty,
+        // without this flag the specs forbids this.
         std::vector<DescriptorBinding> hdrLayout{
             { 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_GEOMETRY_BIT | VK_SHADER_STAGE_FRAGMENT_BIT },
             { 1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxPBRTextures, VK_SHADER_STAGE_FRAGMENT_BIT, VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT },
@@ -646,44 +688,6 @@ void VulkanForwardRenderer::CreatePBRSamplers()
 
     _ShadowMapSampler      = Utils::CreateSampler(ImageType::DEPTH, VK_FILTER_NEAREST, VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_FALSE);
     _PointShadowMapSampler = Utils::CreateCubemapSampler();
-}
-
-void VulkanForwardRenderer::WritePBRMaterialTextures()
-{
-    // Bindless material textures: every distinct texture once, in first-use order. Meshes share material textures
-    // and models share their fallback textures, so dedupe by image. Same scheme as the path tracer's scene textures.
-    _PBRTextures.clear();
-    _PBRTextureIndices.clear();
-
-    std::unordered_map<const Image*, uint32_t> textureIndices;
-    auto                                       textureIndex = [&](const Ref<Image>& InImage) -> uint32_t
-    {
-        ENSURE(InImage != nullptr, "Every PBR mesh needs its three material textures (the loader supplies fallbacks).");
-        auto [entry, inserted] = textureIndices.try_emplace(InImage.get(), static_cast<uint32_t>(_PBRTextures.size()));
-        if (inserted)
-        {
-            _PBRTextures.push_back(InImage);
-        }
-        return entry->second;
-    };
-
-    for (const Ref<StaticMeshObject>& object : _Scene->GetMeshObjects())
-    {
-        // Objects that share a Model share its meshes, so only the first one adds them.
-        for (const Mesh* mesh : object->GetModel()->GetMeshes())
-        {
-            if (NOT _PBRTextureIndices.contains(mesh))
-            {
-                _PBRTextureIndices[mesh] = { textureIndex(mesh->GetAlbedo()), textureIndex(mesh->GetNormals()), textureIndex(mesh->GetRoughnessMetallic()) };
-            }
-        }
-    }
-    ENSURE(_PBRTextures.size() <= kMaxPBRTextures, "More distinct PBR material textures than the bindless array holds (kMaxPBRTextures).");
-
-    for (uint32_t i = 0; i < _PBRTextures.size(); i++)
-    {
-        Utils::UpdateDescriptorSet(PBRDescriptorSet, _PBRTextureSampler, _PBRTextures[i]->GetImageView(), 1, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, i);
-    }
 }
 
 void VulkanForwardRenderer::SetupPBRPipeline()

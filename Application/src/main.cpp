@@ -247,7 +247,7 @@ static Ref<Scene> CreatePathTracerScene()
     return scene;
 }
 
-// Usage: App.exe [--pathtracer | -pt] [--rasterizer | -rs]   (default: rasterizer)
+// Usage: App.exe [-pathtracer | -pt] [-rasterizer | -rs]   (default: rasterizer)
 // In Visual Studio: Project Properties > Debugging > Command Arguments.
 static RendererType ParseRendererType(int argc, char** argv)
 {
@@ -255,11 +255,11 @@ static RendererType ParseRendererType(int argc, char** argv)
     for (int i = 1; i < argc; i++)
     {
         const std::string arg = argv[i];
-        if (arg == "--pathtracer" || arg == "-pt")
+        if (arg == "-pathtracer" || arg == "-pt")
         {
             type = RendererType::PathTracer;
         }
-        else if (arg == "--rasterizer" || arg == "-rs")
+        else if (arg == "-rasterizer" || arg == "-rs")
         {
             type = RendererType::Rasterizer;
         }

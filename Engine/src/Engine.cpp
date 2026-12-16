@@ -67,55 +67,65 @@ Ref<Image> Engine::LoadCubemap(const std::vector<std::string>& InFaces)
 // Raster materials are pipelines + descriptor layouts; they have no meaning to the path tracer.
 Ref<Material> Engine::GetPBRMaterial()
 {
+    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    {
+        return nullptr;
+    }
+
     if (auto* rasterizer = _Internal->TryGetRasterizer())
     {
         return rasterizer->GetPBRMaterial();
     }
-
-    ENSURE(false, std::string("Engine::GetPBRMaterial") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
 }
 
 Ref<Material> Engine::GetEmissiveMaterial()
 {
+    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    {
+        return nullptr;
+    }
+
     if (auto* rasterizer = _Internal->TryGetRasterizer())
     {
         return rasterizer->GetEmissiveMaterial();
     }
-
-    ENSURE(false, std::string("Engine::GetEmissiveMaterial") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
 }
 
 Ref<Material> Engine::GetSkyboxMaterial()
 {
+    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    {
+        return nullptr;
+    }
+
     if (auto* rasterizer = _Internal->TryGetRasterizer())
     {
         return rasterizer->GetSkyboxMaterial();
     }
-
-    ENSURE(false, std::string("Engine::GetSkyboxMaterial") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
 }
 
 Ref<Material> Engine::GetCubeMaterial()
 {
+    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    {
+        return nullptr;
+    }
+
     if (auto* rasterizer = _Internal->TryGetRasterizer())
     {
         return rasterizer->GetCubeMaterial();
     }
-
-    ENSURE(false, std::string("Engine::GetCubeMaterial") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
 }
 
 Ref<ParticleSystem> Engine::CreateParticleSystem(const ParticleSpecs& InSpecs, const Ref<Image>& InTexture)
 {
+    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    {
+        return nullptr;
+    }
+
     if (auto* rasterizer = _Internal->TryGetRasterizer())
     {
         return rasterizer->CreateParticleSystem(InSpecs, InTexture);
     }
-
-    ENSURE(false, std::string("Engine::CreateParticleSystem") + " is raster-only; returning nullptr in path tracer mode.");
-    return nullptr;
 }
