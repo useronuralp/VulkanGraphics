@@ -41,6 +41,11 @@ Ref<DescriptorSetLayout> Pipeline::GetDescriptorSetLayout() const
     return _Config.DescriptorSetLayout;
 }
 
+const VertexLayout* Pipeline::GetVertexLayout() const
+{
+    return _Config.MeshVertexLayout ? &*_Config.MeshVertexLayout : nullptr;
+}
+
 void Pipeline::Init()
 {
     // ------------------------------------------------------------------------
@@ -339,6 +344,39 @@ PipelineBuilder& PipelineBuilder::SetVertexBindings(const std::vector<VkVertexIn
 PipelineBuilder& PipelineBuilder::SetVertexAttributes(const std::vector<VkVertexInputAttributeDescription>& InAttributes)
 {
     _Config.VertexAttributes = InAttributes;
+    return *this;
+}
+
+PipelineBuilder& PipelineBuilder::SetVertexLayout(const VertexLayout& InLayout, LoadingFlags InShaderInputs)
+{
+    // Every attribute a mesh can store, with the fixed shader location and format it's bound at.
+    struct Attribute
+    {
+        LoadingFlags Flag;
+        int32_t      OffsetFloats; // where the layout stores it; -1 = not stored
+        uint32_t     Location;
+        VkFormat     Format;
+    };
+    const Attribute attributes[] = {
+        { LOAD_VERTEX_POSITIONS, InLayout.PositionOffset, 0, VK_FORMAT_R32G32B32_SFLOAT },
+        { LOAD_UV, InLayout.UVOffset, 1, VK_FORMAT_R32G32_SFLOAT },
+        { LOAD_NORMALS, InLayout.NormalOffset, 2, VK_FORMAT_R32G32B32_SFLOAT },
+        { LOAD_TANGENT, InLayout.TangentOffset, 3, VK_FORMAT_R32G32B32_SFLOAT },
+        { LOAD_BITANGENT, InLayout.BitangentOffset, 4, VK_FORMAT_R32G32B32_SFLOAT },
+    };
+
+    _Config.VertexBindings = { { 0, InLayout.StrideFloats * static_cast<uint32_t>(sizeof(float)), VK_VERTEX_INPUT_RATE_VERTEX } };
+    _Config.VertexAttributes.clear();
+    for (const Attribute& attribute : attributes)
+    {
+        if (NOT(InShaderInputs & attribute.Flag))
+        {
+            continue; // the shader doesn't read it
+        }
+        ENSURE(attribute.OffsetFloats >= 0, "SetVertexLayout: the shader reads location " << attribute.Location << ", which the layout doesn't store.");
+        _Config.VertexAttributes.push_back({ attribute.Location, 0, attribute.Format, static_cast<uint32_t>(attribute.OffsetFloats * sizeof(float)) });
+    }
+    _Config.MeshVertexLayout = InLayout;
     return *this;
 }
 

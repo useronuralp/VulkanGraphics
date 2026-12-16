@@ -10,11 +10,9 @@
 #include <cstring>
 #include <vulkan/vulkan.h>
 
-namespace
-{
 // Must mirror the order and sizes ProcessMesh writes attributes in; ProcessMesh ENSUREs that it does.
 // NONE (-1) has every bit set, so it means "load everything" here as well, matching what ProcessMesh writes for it.
-VertexLayout VertexLayoutFor(LoadingFlags InFlags)
+VertexLayout VertexLayout::FromFlags(LoadingFlags InFlags)
 {
     VertexLayout layout;
     auto         place = [&](LoadingFlags InAttribute, uint32_t InFloats, int32_t& OutOffset)
@@ -33,6 +31,8 @@ VertexLayout VertexLayoutFor(LoadingFlags InFlags)
     return layout;
 }
 
+namespace
+{
 // glTF metallic-roughness constants. The raster renderer ignores these (its shaders read textures only); the path
 // tracer multiplies its texture lookups by them, as glTF specifies.
 MaterialParams ReadMaterialParams(const aiMaterial* InMaterial)
@@ -90,7 +90,7 @@ MaterialParams ReadMaterialParams(const aiMaterial* InMaterial)
 }
 } // namespace
 
-Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath), _Flags(InFlags), _VertexLayout(VertexLayoutFor(InFlags))
+Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath), _Flags(InFlags), _VertexLayout(VertexLayout::FromFlags(InFlags))
 {
     _DefaultAlbedo            = make_s<Image>(std::vector{ (std::string(SOLUTION_DIR) + "Engine/assets/textures/Magenta_ERROR.png") }, VK_FORMAT_R8G8B8A8_SRGB);
     _DefaultNormal            = make_s<Image>(std::vector{ (std::string(SOLUTION_DIR) + "Engine/assets/textures/NormalMAP_ERROR.png") }, VK_FORMAT_R8G8B8A8_UNORM);
@@ -126,7 +126,7 @@ Model::Model(const std::string& InPath, LoadingFlags InFlags) : _FullPath(InPath
 }
 
 Model::Model(const float* InVertices, uint32_t InFloatCount, const Ref<Image>& InTexture)
-    : _Flags(NONE), _VertexLayout{ .StrideFloats = 3, .PositionOffset = 0 }, _FullPath("No path. Not loaded from a file")
+    : _Flags(LOAD_VERTEX_POSITIONS), _VertexLayout(VertexLayout::FromFlags(LOAD_VERTEX_POSITIONS)), _FullPath("No path. Not loaded from a file")
 {
     _Meshes.emplace_back(new Mesh(InVertices, InFloatCount, InFloatCount / _VertexLayout.StrideFloats, InTexture));
     _VBO = std::make_unique<VertexBuffer>(_Meshes[0]->GetVertices());
@@ -227,8 +227,8 @@ Mesh* Model::ProcessMesh(aiMesh* InMesh, const aiScene* InScene)
         }
     }
 
-    // The BLAS build, the path tracer's hit shaders and DrawIndexed all step through the VBO by this stride, so the
-    // attributes written above must add up to exactly that. Catches VertexLayoutFor drifting from this loop.
+    // The BLAS build, the path tracer's hit shaders and DrawGeometry all step through the VBO by this stride, so the
+    // attributes written above must add up to exactly that. Catches VertexLayout::FromFlags drifting from this loop.
     ENSURE(vertices.size() == size_t(InMesh->mNumVertices) * _VertexLayout.StrideFloats, "Vertex data doesn't match the model's vertex layout.");
 
     for (unsigned int i = 0; i < InMesh->mNumFaces; i++)
@@ -306,23 +306,6 @@ Ref<Image> Model::LoadMaterialTextures(aiMaterial* InMat, aiTextureType InType, 
     return textureOut;
 }
 
-void Model::DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet)
-{
-    VkDeviceSize vertexOffset = 0;
-    VkDeviceSize indexOffset  = 0;
-
-    vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &descSet, 0, nullptr);
-    for (Mesh* mesh : _Meshes)
-    {
-        vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
-        vkCmdBindIndexBuffer(InCmd, _IBO->GetVKBuffer(), indexOffset, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(InCmd, mesh->GetIndexCount(), 1, 0, 0, 0);
-
-        vertexOffset += mesh->GetFloatCount() * sizeof(float);
-        indexOffset += mesh->GetIndexCount() * sizeof(uint32_t);
-    }
-}
-
 void Model::DrawGeometry(const VkCommandBuffer& InCmd, const std::function<void(const Mesh&)>& InBeforeEachMesh)
 {
     VkDeviceSize vertexOffset = 0;
@@ -343,12 +326,16 @@ void Model::DrawGeometry(const VkCommandBuffer& InCmd, const std::function<void(
     }
 }
 
-void Model::Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet)
+void Model::Draw(const VkCommandBuffer& InCmd)
 {
     VkDeviceSize vertexOffset = 0;
-    vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, InLayout, 0, 1, &descSet, 0, nullptr);
-    vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
-    vkCmdDraw(InCmd, 36, 1, 0, 0);
+    for (Mesh* mesh : _Meshes)
+    {
+        vkCmdBindVertexBuffers(InCmd, 0, 1, &_VBO->GetVKBuffer(), &vertexOffset);
+        vkCmdDraw(InCmd, static_cast<uint32_t>(mesh->GetVertexCount()), 1, 0, 0);
+
+        vertexOffset += mesh->GetFloatCount() * sizeof(float);
+    }
 }
 
 const std::vector<Mesh*>& Model::GetMeshes() const

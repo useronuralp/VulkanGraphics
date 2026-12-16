@@ -16,12 +16,12 @@ enum aiTextureType;
 
 enum LoadingFlags
 {
-    NONE                  = -1,
     LOAD_VERTEX_POSITIONS = (uint32_t(1) << 0),
     LOAD_NORMALS          = (uint32_t(1) << 1),
     LOAD_UV               = (uint32_t(1) << 2),
     LOAD_TANGENT          = (uint32_t(1) << 3),
     LOAD_BITANGENT        = (uint32_t(1) << 4),
+    LOAD_ALL              = LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_UV | LOAD_TANGENT | LOAD_BITANGENT
 };
 
 inline LoadingFlags operator|(LoadingFlags a, LoadingFlags b)
@@ -44,6 +44,19 @@ struct VertexLayout
     int32_t  NormalOffset    = -1;
     int32_t  TangentOffset   = -1;
     int32_t  BitangentOffset = -1;
+
+    // The layout a model loaded with InFlags gets. NONE (-1, every bit set) means every attribute.
+    static VertexLayout FromFlags(LoadingFlags InFlags);
+
+    bool operator==(const VertexLayout& InOther) const
+    {
+        return StrideFloats == InOther.StrideFloats && PositionOffset == InOther.PositionOffset && UVOffset == InOther.UVOffset &&
+               NormalOffset == InOther.NormalOffset && TangentOffset == InOther.TangentOffset && BitangentOffset == InOther.BitangentOffset;
+    }
+    bool operator!=(const VertexLayout& InOther) const
+    {
+        return !(*this == InOther);
+    }
 };
 
 class Model
@@ -65,11 +78,12 @@ class Model
     // Bytes per vertex in the VBO (GetVertexLayout().StrideFloats * sizeof(float)).
     uint32_t GetVertexStride() const;
 
-    void DrawIndexed(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet);
-    // Draws every mesh without binding any descriptor sets (the caller binds what its pipeline needs).
-    // InBeforeEachMesh, if given, runs right before each mesh's draw, e.g. to push that mesh's material indices.
+    // Neither draw call binds descriptor sets: the caller binds what its pipeline needs.
+    // Indexed, for models loaded from a file. InBeforeEachMesh, if given, runs right before each mesh's draw, e.g. to
+    // push that mesh's material indices.
     void DrawGeometry(const VkCommandBuffer& InCmd, const std::function<void(const Mesh&)>& InBeforeEachMesh = nullptr);
-    void Draw(const VkCommandBuffer& InCmd, const VkPipelineLayout& InLayout, const VkDescriptorSet& descSet);
+    // Not indexed, for models built from a plain vertex array (skybox, debug cube): they have no index buffer.
+    void Draw(const VkCommandBuffer& InCmd);
 
    private:
     void       ProcessNode(aiNode* InNode, const aiScene* InScene);

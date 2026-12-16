@@ -316,9 +316,10 @@ RGResource* RenderGraph::GetResource(const std::string& InName)
 void RenderGraph::Clear()
 {
     _Passes.clear(); // Remove all passes
-    // Optionally clear transient resources
-    //_Resources.erase(std::remove_if(_Resources.begin(), _Resources.end(), [](const std::unique_ptr<RGResource>& res) { return res->IsTransient; }), _Resources.end());
-    //_ResourceMap.clear();
+    // The resources go too: every frame re-creates them with CreateTexture, so keeping them would grow the graph by
+    // one entry per texture per frame (and the passes that pointed at them are gone already).
+    _ResourceMap.clear();
+    _Resources.clear();
 }
 
 void RenderGraph::DebugPrint()

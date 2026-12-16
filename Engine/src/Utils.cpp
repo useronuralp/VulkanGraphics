@@ -7,6 +7,7 @@
 #include "Utils.h"
 #include "VulkanContext.h"
 
+#include <algorithm>
 #include <fstream>
 
 void Utils::PopulateDebugMessengerCreateInfo(VkDebugUtilsMessengerCreateInfoEXT& createInfo, PFN_vkDebugUtilsMessengerCallbackEXT callbackFNC)
@@ -315,7 +316,8 @@ void Utils::UpdateDescriptorSet(
     descriptorWrite.pImageInfo      = &imageInfo;
     vkUpdateDescriptorSets(EngineInternal::GetContext().GetDevice()->GetVKDevice(), 1, &descriptorWrite, 0, nullptr);
 }
-void Utils::UpdateDescriptorSet(const VkDescriptorSet& dscSet, const VkBuffer& buffer, VkDeviceSize offset, VkDeviceSize range, uint32_t bindingIndex)
+void Utils::UpdateDescriptorSet(
+    const VkDescriptorSet& dscSet, const VkBuffer& buffer, VkDeviceSize offset, VkDeviceSize range, uint32_t bindingIndex, VkDescriptorType type)
 {
     // Write the descriptor set.
     VkWriteDescriptorSet   descriptorWrite{};
@@ -329,7 +331,7 @@ void Utils::UpdateDescriptorSet(const VkDescriptorSet& dscSet, const VkBuffer& b
     descriptorWrite.dstSet           = dscSet;
     descriptorWrite.dstBinding       = bindingIndex;
     descriptorWrite.dstArrayElement  = 0;
-    descriptorWrite.descriptorType   = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    descriptorWrite.descriptorType   = type;
     descriptorWrite.descriptorCount  = 1;
     descriptorWrite.pBufferInfo      = &bufferInfo;
     descriptorWrite.pImageInfo       = nullptr; // Optional

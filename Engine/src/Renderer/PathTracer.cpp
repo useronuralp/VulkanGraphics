@@ -196,7 +196,7 @@ void VulkanPathTracer::BuildAccelerationStructures()
     _Lights.reset();
     _BLASes.clear();
     _GeometryTable.reset();
-    _SceneTextures.clear();
+    _SceneTextures.Clear();
     _TracedObjects.clear();
     _ObjectFirstRecords.clear();
     _ObjectBLASAddresses.clear();
@@ -211,20 +211,6 @@ void VulkanPathTracer::BuildAccelerationStructures()
     {
         _TracedObjects.push_back(TracedObject{ .Object = object, .IsEmissiveObject = true });
     }
-
-    // Bindless texture array: every distinct texture once, in first-use order. Models share their fallback
-    // textures between meshes, and meshes share material textures, so dedupe by image.
-    std::unordered_map<const Image*, uint32_t> textureIndices;
-    auto textureIndex = [&](const Ref<Image>& InImage) -> uint32_t
-    {
-        ENSURE(InImage != nullptr, "Every mesh of a path traced model needs its material textures (the loader supplies fallbacks).");
-        auto [entry, inserted] = textureIndices.try_emplace(InImage.get(), static_cast<uint32_t>(_SceneTextures.size()));
-        if (inserted)
-        {
-            _SceneTextures.push_back(InImage);
-        }
-        return entry->second;
-    };
 
     // One BLAS per unique Model: objects that share a Model become instances of the same BLAS.
     struct BuiltModel
@@ -250,10 +236,11 @@ void VulkanPathTracer::BuildAccelerationStructures()
             const std::vector<Mesh*>& meshes = model->GetMeshes();
             for (size_t i = 0; i < meshes.size(); i++)
             {
-                GeometryRecord& record          = records[firstRecord + i];
-                record.BaseColorTexture         = textureIndex(meshes[i]->GetAlbedo());
-                record.NormalTexture            = textureIndex(meshes[i]->GetNormals());
-                record.MetallicRoughnessTexture = textureIndex(meshes[i]->GetRoughnessMetallic());
+                const MaterialTextureTable::MeshTextures& textures = _SceneTextures.Add(*meshes[i]);
+                GeometryRecord&                           record   = records[firstRecord + i];
+                record.BaseColorTexture                            = textures.Albedo;
+                record.NormalTexture                               = textures.Normal;
+                record.MetallicRoughnessTexture                    = textures.RoughnessMetallic;
             }
         }
 
@@ -262,10 +249,9 @@ void VulkanPathTracer::BuildAccelerationStructures()
     }
 
     ENSURE(records.size() < (1u << 24), "Too many meshes: instanceCustomIndex only has 24 bits.");
-    ENSURE(_SceneTextures.size() <= kMaxSceneTextures, "More distinct material textures than the bindless array holds (kMaxSceneTextures).");
     PrintInfo(
         "Path tracer scene: " + std::to_string(_TracedObjects.size()) + " objects, " + std::to_string(records.size()) + " meshes, " +
-        std::to_string(_SceneTextures.size()) + " material textures");
+        std::to_string(_SceneTextures.GetTextures().size()) + " material textures");
 
     // Read by the hit shaders on every hit and by raygen for emitter sampling, so it lives in device-local memory.
     _GeometryTable = make_u<Buffer>(records.size() * sizeof(GeometryRecord), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, records.data());
@@ -369,8 +355,8 @@ void VulkanPathTracer::CreateOutputImages()
         _OutputExtent.width, _OutputExtent.height, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, ImageType::COLOR);
 
     // The bloom chain is sized from the output, so it's rebuilt with it.
-    _Bloom.reset();
-    _Bloom = make_u<PathTracerBloom>(_Context, _EmissionImage, _OutputExtent);
+    _BloomPass.reset();
+    _BloomPass             = make_u<PathTracerBloom>(_Context, _EmissionImage, _OutputExtent);
 
     _OutputNeedsLayoutInit = true;
     ResetAccumulation();
@@ -467,7 +453,7 @@ void VulkanPathTracer::UpdateOutputDescriptors()
     // sampled from GENERAL too (allowed, and it never leaves that layout).
     const VkDescriptorImageInfo outputInfo{ VK_NULL_HANDLE, _OutputImage->GetImageView(), VK_IMAGE_LAYOUT_GENERAL };
     const VkDescriptorImageInfo emissionInfo{ VK_NULL_HANDLE, _EmissionImage->GetImageView(), VK_IMAGE_LAYOUT_GENERAL };
-    const VkDescriptorImageInfo bloomInfo{ _Bloom->GetSampler(), _Bloom->GetResult()->GetImageView(), VK_IMAGE_LAYOUT_GENERAL };
+    const VkDescriptorImageInfo bloomInfo{ _BloomPass->GetSampler(), _BloomPass->GetResult()->GetImageView(), VK_IMAGE_LAYOUT_GENERAL };
 
     const VkWriteDescriptorSet writes[] = {
         ImageWrite(_OutputSet, 0, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, &outputInfo),
@@ -493,7 +479,7 @@ void VulkanPathTracer::UpdateSceneDescriptors()
     tableInfo.offset = 0;
     tableInfo.range  = VK_WHOLE_SIZE;
 
-    VkWriteDescriptorSet writes[3]{};
+    VkWriteDescriptorSet writes[2]{};
     writes[0]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
     writes[0].pNext           = &tlasInfo;
     writes[0].dstSet          = _SceneSet;
@@ -508,25 +494,10 @@ void VulkanPathTracer::UpdateSceneDescriptors()
     writes[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     writes[1].pBufferInfo     = &tableInfo;
 
-    // Bindless textures: array elements 0..N-1 of binding 3, one per scene texture. The loader leaves material
-    // textures in SHADER_READ_ONLY_OPTIMAL after uploading them.
-    std::vector<VkDescriptorImageInfo> textureInfos;
-    textureInfos.reserve(_SceneTextures.size());
-    for (const Ref<Image>& texture : _SceneTextures)
-    {
-        textureInfos.push_back(VkDescriptorImageInfo{ _TextureSampler, texture->GetImageView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL });
-    }
+    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), static_cast<uint32_t>(std::size(writes)), writes, 0, nullptr);
 
-    writes[2]                 = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
-    writes[2].dstSet          = _SceneSet;
-    writes[2].dstBinding      = 3;
-    writes[2].dstArrayElement = 0;
-    writes[2].descriptorCount = static_cast<uint32_t>(textureInfos.size());
-    writes[2].descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    writes[2].pImageInfo      = textureInfos.data();
-
-    const uint32_t writeCount = textureInfos.empty() ? 2u : 3u;
-    vkUpdateDescriptorSets(_Context.GetDevice()->GetVKDevice(), writeCount, writes, 0, nullptr);
+    // Bindless textures: array elements 0..N-1 of binding 3, one per scene texture.
+    _SceneTextures.WriteDescriptors(_SceneSet, 3, _TextureSampler);
 }
 
 void VulkanPathTracer::OnResize()
@@ -591,7 +562,7 @@ void VulkanPathTracer::RenderFrame(float InDeltaTime)
     const bool bloom = _ViewMode == ViewMode::ScenePathTraced && _BloomIntensity > 0.0f;
     if (bloom)
     {
-        _Bloom->Record(cmd, _BloomRadius);
+        _BloomPass->Record(cmd, _BloomRadius);
     }
     _DisplayParams.BloomIntensity = bloom ? _BloomIntensity : 0.0f;
 
@@ -831,7 +802,7 @@ void VulkanPathTracer::DrawImGuiPanel()
         if (_ViewMode != ViewMode::CornellReference)
         {
             ImGui::Text(
-                "Scene: %zu objects, %zu BLASes, %u meshes, %zu textures", _TracedObjects.size(), _BLASes.size(), _GeometryCount, _SceneTextures.size());
+                "Scene: %zu objects, %zu BLASes, %u meshes, %zu textures", _TracedObjects.size(), _BLASes.size(), _GeometryCount, _SceneTextures.GetTextures().size());
             if (_Lights)
             {
                 ImGui::Text(
@@ -874,7 +845,7 @@ void VulkanPathTracer::Cleanup()
     _DisplayPipeline.reset();
     _ScenePass.reset();
     _CornellPass.reset();
-    _Bloom.reset();
+    _BloomPass.reset();
 
     // Acceleration structures before _RTContext goes (it's a member, so it outlives these anyway).
     _TLAS.reset();
@@ -882,7 +853,7 @@ void VulkanPathTracer::Cleanup()
     _Lights.reset();
     _GeometryTable.reset();
     _TracedObjects.clear();
-    _SceneTextures.clear(); // the models own the images; we only drop our references
+    _SceneTextures.Clear(); // the models own the images; we only drop our references
     vkDestroySampler(_Context.GetDevice()->GetVKDevice(), _TextureSampler, nullptr);
     _TextureSampler = VK_NULL_HANDLE;
 

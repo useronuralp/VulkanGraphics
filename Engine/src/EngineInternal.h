@@ -4,6 +4,10 @@
 #include "VulkanContext.h"
 #include "core.h"
 
+#include <functional>
+
+class VulkanForwardRenderer;
+
 struct FrameSync
 {
     uint32_t                 ConcurrentAllowedFrameCount = MAX_FRAMES_IN_FLIGHT;
@@ -46,6 +50,9 @@ class EngineInternal
     Ref<class Camera>     _Camera        = nullptr;
     Ref<class Scene>      _ActiveScene   = nullptr;
     float                 _LastFrameTime = 0.0f;
+
+    // The app's per-frame update (Engine::SetUpdateCallback). Runs after ImGui's NewFrame, before RenderFrame.
+    std::function<void(float)> _UpdateCallback;
 
     friend class Engine;
 };

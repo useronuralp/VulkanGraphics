@@ -46,4 +46,6 @@ class CommandBuffer
         uint32_t                offset,
         uint32_t                size,
         const void*             pValues);
+    // Dynamic viewport and scissor covering a whole InExtent target, depth range 0..1.
+    static void SetViewportAndScissor(VkCommandBuffer InCmd, VkExtent2D InExtent);
 };

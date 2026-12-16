@@ -32,3 +32,8 @@ const std::string& Material::GetName() const
 {
     return _Name;
 }
+
+const VertexLayout* Material::GetVertexLayout() const
+{
+    return _Pipeline->GetVertexLayout();
+}

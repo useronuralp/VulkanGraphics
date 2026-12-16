@@ -39,29 +39,30 @@ layout(set = 0, binding = 1) uniform sampler2D depthTex;
 layout(location = 0) in vec2 texcoord;
 layout(location = 0) out vec4 FragColor;
 
-layout(set = 0, binding = 2) uniform globalUBO
+// Must match DepthOfFieldPass::PushConstants.
+layout(push_constant) uniform DepthOfFieldParams
 {
-	vec4 DOFFramebufferSize;
-	vec4 cameraNearPlane;
-	vec4 cameraFarPlane;
-	vec4 showDOFFocus;
-	vec4 FocalDepth;
-	vec4 FocalLength;
-	vec4 Fstop;
-};
+	vec2  FramebufferSize;
+	float CameraNear;
+	float CameraFar;
+	float FocalDepth;
+	float FocalLength;
+	float FStop;
+	uint  ShowFocus;
+} u_DoF;
 
 #define PI  3.14159265
 
-float focalDepth;
-float focalLength;
-float fstop;
-bool showFocus = false;
+float focalDepth = u_DoF.FocalDepth;
+float focalLength = u_DoF.FocalLength;
+float fstop = u_DoF.FStop;
+bool showFocus = u_DoF.ShowFocus != 0;
 
-float znear = cameraNearPlane.x; //camera clipping start
-float zfar = cameraFarPlane.x; //camera clipping end
+float znear = u_DoF.CameraNear; //camera clipping start
+float zfar = u_DoF.CameraFar; //camera clipping end
 
-float width = DOFFramebufferSize.x; //texture width
-float height = DOFFramebufferSize.y; //texture height
+float width = u_DoF.FramebufferSize.x; //texture width
+float height = u_DoF.FramebufferSize.y; //texture height
 
 vec2 texel = vec2(1.0/width,1.0/height);
 
@@ -233,14 +234,8 @@ float vignette()
 	return clamp(dist,0.0,1.0);
 }
 
-void main() 
+void main()
 {
-	focalDepth = FocalDepth.x;
-	focalLength = FocalLength.x;
-	fstop = Fstop.x;
-	showFocus = showDOFFocus.x == 1.0 ?  true : false;
-
-	
 	//scene depth calculation
 	
 	float depth = linearize(texture(depthTex,texcoord.xy).x);

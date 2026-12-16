@@ -2,6 +2,8 @@
 
 #include "core.h"
 
+#include <functional>
+
 class EngineInternal;
 class Scene;
 class Camera;
@@ -23,6 +25,11 @@ class Engine
 
     Ref<Camera> GetCamera();
     void        SetScene(const Ref<Scene>& InScene);
+
+    // Runs once per frame, before the renderer draws it, with the frame's delta time in seconds. The place for whatever
+    // the app does to its scene each frame (animation, gameplay) and for its own ImGui windows.
+    using UpdateCallback = std::function<void(float InDeltaTime)>;
+    void SetUpdateCallback(UpdateCallback InCallback);
 
     // Model loading
     Ref<Model> LoadModel(const std::string& InPath, LoadingFlags InFlags);

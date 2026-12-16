@@ -3,7 +3,7 @@
 #include "Image.h"
 #include "Model.h"
 #include "ParticleSystem.h"
-#include "Renderer/Renderer.h"
+#include "Renderer/ForwardRenderer.h"
 #include "Scene.h"
 
 // Create with new because EngineInternal constructor is private and can only be accessed from this class
@@ -38,6 +38,11 @@ void Engine::SetScene(const Ref<Scene>& InScene)
     _Internal->_Renderer->SetScene(InScene);
 }
 
+void Engine::SetUpdateCallback(UpdateCallback InCallback)
+{
+    _Internal->_UpdateCallback = std::move(InCallback);
+}
+
 Ref<Model> Engine::LoadModel(const float* InVertices, uint32_t InVertexCount, const std::vector<std::string>& InFaces)
 {
     return make_s<Model>(InVertices, InVertexCount, make_s<Image>(InFaces, VK_FORMAT_R8G8B8A8_SRGB));
@@ -64,68 +69,54 @@ Ref<Image> Engine::LoadCubemap(const std::vector<std::string>& InFaces)
     return make_s<Image>(InFaces, VK_FORMAT_R8G8B8A8_SRGB);
 }
 
-// Raster materials are pipelines + descriptor layouts; they have no meaning to the path tracer.
+// Raster materials are pipelines + descriptor layouts; they have no meaning to the path tracer. TryGetRasterizer is
+// null for any other renderer.
 Ref<Material> Engine::GetPBRMaterial()
 {
-    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    auto* rasterizer = _Internal->TryGetRasterizer();
+    if (NOT ENSURE_CHECK(rasterizer, "Rendering mode needs to be Rasterizer for this."))
     {
         return nullptr;
     }
-
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->GetPBRMaterial();
-    }
+    return rasterizer->GetPBRMaterial();
 }
 
 Ref<Material> Engine::GetEmissiveMaterial()
 {
-    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    auto* rasterizer = _Internal->TryGetRasterizer();
+    if (NOT ENSURE_CHECK(rasterizer, "Rendering mode needs to be Rasterizer for this."))
     {
         return nullptr;
     }
-
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->GetEmissiveMaterial();
-    }
+    return rasterizer->GetEmissiveMaterial();
 }
 
 Ref<Material> Engine::GetSkyboxMaterial()
 {
-    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    auto* rasterizer = _Internal->TryGetRasterizer();
+    if (NOT ENSURE_CHECK(rasterizer, "Rendering mode needs to be Rasterizer for this."))
     {
         return nullptr;
     }
-
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->GetSkyboxMaterial();
-    }
+    return rasterizer->GetSkyboxMaterial();
 }
 
 Ref<Material> Engine::GetCubeMaterial()
 {
-    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    auto* rasterizer = _Internal->TryGetRasterizer();
+    if (NOT ENSURE_CHECK(rasterizer, "Rendering mode needs to be Rasterizer for this."))
     {
         return nullptr;
     }
-
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->GetCubeMaterial();
-    }
+    return rasterizer->GetCubeMaterial();
 }
 
 Ref<ParticleSystem> Engine::CreateParticleSystem(const ParticleSpecs& InSpecs, const Ref<Image>& InTexture)
 {
-    if (NOT ENSURE_CHECK(_Internal->_Renderer->GetType() == RendererType::Rasterizer, std::string("Rendering mode needs to be Rasterizer for this.")))
+    auto* rasterizer = _Internal->TryGetRasterizer();
+    if (NOT ENSURE_CHECK(rasterizer, "Rendering mode needs to be Rasterizer for this."))
     {
         return nullptr;
     }
-
-    if (auto* rasterizer = _Internal->TryGetRasterizer())
-    {
-        return rasterizer->CreateParticleSystem(InSpecs, InTexture);
-    }
+    return rasterizer->CreateParticleSystem(InSpecs, InTexture);
 }

@@ -10,11 +10,11 @@ class Pipeline;
 class DescriptorSetLayout;
 class DescriptorPool;
 class CloudPass;
-class Bloom
+class BloomPass
 {
    public:
-    Bloom();
-    ~Bloom();
+    BloomPass();
+    ~BloomPass();
 
    public:
     void       ApplyBloom(const VkCommandBuffer& cmdBuffer);

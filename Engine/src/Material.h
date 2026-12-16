@@ -6,6 +6,7 @@
 
 class Pipeline;
 class DescriptorSetLayout;
+struct VertexLayout;
 
 class Material
 {
@@ -17,6 +18,9 @@ class Material
     Ref<DescriptorSetLayout> GetLayout() const;
     VkPipelineLayout         GetPipelineLayout() const;
     const std::string&       GetName() const;
+    // The model vertex layout the material's pipeline reads (null if it doesn't draw models). Objects using the
+    // material must have models with exactly this layout.
+    const VertexLayout* GetVertexLayout() const;
 
    private:
     std::string              _Name;

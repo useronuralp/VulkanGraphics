@@ -26,7 +26,13 @@ struct Utils
              uint32_t               bindingIndex,
              VkImageLayout          layout,
              int                    arrayIndex = 0);
-    static void UpdateDescriptorSet(const VkDescriptorSet& dscSet, const VkBuffer& buffer, VkDeviceSize offset, VkDeviceSize range, uint32_t bindingIndex);
+    static void UpdateDescriptorSet(
+        const VkDescriptorSet& dscSet,
+        const VkBuffer&        buffer,
+        VkDeviceSize           offset,
+        VkDeviceSize           range,
+        uint32_t               bindingIndex,
+        VkDescriptorType       type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER);
 
     static void SetObjectName(VkDevice device, uint64_t objectHandle, VkObjectType objectType, const char* name);
 };

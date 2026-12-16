@@ -40,6 +40,8 @@ class DescriptorPool
     ~DescriptorPool();
 
     const VkDescriptorPool& GetDescriptorPool() const;
+    // One set with InLayout. Freed with the pool.
+    VkDescriptorSet Allocate(DescriptorSetLayout& InLayout) const;
 
    private:
     VkDescriptorPool _DescriptorPool = VK_NULL_HANDLE;

@@ -109,3 +109,10 @@ void CommandBuffer::PushConstants(
 {
     vkCmdPushConstants(cmdBuffer, pipelineLayout, shaderStage, offset, size, pValues);
 }
+void CommandBuffer::SetViewportAndScissor(VkCommandBuffer InCmd, VkExtent2D InExtent)
+{
+    const VkViewport viewport{ 0.0f, 0.0f, static_cast<float>(InExtent.width), static_cast<float>(InExtent.height), 0.0f, 1.0f };
+    const VkRect2D   scissor{ { 0, 0 }, InExtent };
+    vkCmdSetViewport(InCmd, 0, 1, &viewport);
+    vkCmdSetScissor(InCmd, 0, 1, &scissor);
+}

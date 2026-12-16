@@ -181,28 +181,9 @@ void ParticleSystem::SetupParticles()
     vkUpdateDescriptorSets(EngineInternal::GetContext().GetDevice()->GetVKDevice(), 1, &descriptorWrite, 0, nullptr);
 }
 
-void ParticleSystem::SetUBO(VkBuffer& buffer, size_t writeRange, size_t offset)
+void ParticleSystem::SetUBO(VkBuffer buffer, size_t writeRange)
 {
-    m_ParticleUBOBuffer = &buffer;
-
-    VkWriteDescriptorSet   descriptorWrite{};
-    VkDescriptorBufferInfo bufferInfo{};
-
-    bufferInfo.buffer                = *m_ParticleUBOBuffer;
-    bufferInfo.offset                = 0;
-    bufferInfo.range                 = writeRange;
-
-    descriptorWrite.sType            = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    descriptorWrite.dstSet           = m_DescriptorSet;
-    descriptorWrite.dstBinding       = 0;
-    descriptorWrite.dstArrayElement  = 0;
-    descriptorWrite.descriptorType   = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    descriptorWrite.descriptorCount  = 1;
-    descriptorWrite.pBufferInfo      = &bufferInfo;
-    descriptorWrite.pImageInfo       = nullptr; // Optional
-    descriptorWrite.pTexelBufferView = nullptr; // Optional
-
-    vkUpdateDescriptorSets(EngineInternal::GetContext().GetDevice()->GetVKDevice(), 1, &descriptorWrite, 0, nullptr);
+    Utils::UpdateDescriptorSet(m_DescriptorSet, buffer, 0, writeRange, 0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC);
 }
 
 void ParticleSystem::UpdateParticles(float deltaTime)
@@ -269,12 +250,12 @@ void ParticleSystem::UpdateParticles(float deltaTime)
     }
 }
 
-void ParticleSystem::Draw(const VkCommandBuffer& cmdBuffer, const VkPipelineLayout& pipelineLayout)
+void ParticleSystem::Draw(const VkCommandBuffer& cmdBuffer, const VkPipelineLayout& pipelineLayout, uint32_t uniformOffset)
 {
     // IMPORTANT: The shared pipeline for particle systems must be bound outside
     // the class.
     VkDeviceSize offsets[1] = { 0 };
-    vkCmdBindDescriptorSets(cmdBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &m_DescriptorSet, 0, nullptr);
+    vkCmdBindDescriptorSets(cmdBuffer, VK_PIPELINE_BIND_POINT_GRAPHICS, pipelineLayout, 0, 1, &m_DescriptorSet, 1, &uniformOffset);
     vkCmdBindVertexBuffers(cmdBuffer, 0, 1, &m_ParticleBuffer, offsets);
     vkCmdDraw(cmdBuffer, m_ParticleCount, 1, 0, 0);
 

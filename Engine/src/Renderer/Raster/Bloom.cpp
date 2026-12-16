@@ -10,7 +10,7 @@
 #include "Surface.h"
 #include "Utils.h"
 
-Bloom::Bloom()
+BloomPass::BloomPass()
 {
     CreateRenderPasses();
     CreateFramebuffers();
@@ -45,7 +45,7 @@ Bloom::Bloom()
     SetupDesciptorSets();
 }
 
-Bloom::~Bloom()
+BloomPass::~BloomPass()
 {
     vkDestroySampler(EngineInternal::GetContext().GetDevice()->GetVKDevice(), m_BrigtnessFilterSampler, nullptr);
     vkDestroySampler(EngineInternal::GetContext().GetDevice()->GetVKDevice(), m_MergeSamplerHDR, nullptr);
@@ -63,7 +63,7 @@ Bloom::~Bloom()
     vkDestroyRenderPass(EngineInternal::GetContext().GetDevice()->GetVKDevice(), m_BrightnessIsolationPass, nullptr);
 }
 
-void Bloom::ConnectImageResourceToAddBloomTo(const Ref<Image>& frame, Ref<CloudPass> cloudpass)
+void BloomPass::ConnectImageResourceToAddBloomTo(const Ref<Image>& frame, Ref<CloudPass> cloudpass)
 {
     m_HDRImage = frame;
     if (m_FirstPassEver)
@@ -95,7 +95,7 @@ void Bloom::ConnectImageResourceToAddBloomTo(const Ref<Image>& frame, Ref<CloudP
     Utils::UpdateDescriptorSet(m_MergeDescriptorSet, cloudSampler, cloudpass->GetOutputColorView(), 2, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 }
 
-void Bloom::ApplyBloom(const VkCommandBuffer& cmdBuffer)
+void BloomPass::ApplyBloom(const VkCommandBuffer& cmdBuffer)
 {
     VkDebugUtilsLabelEXT label{};
     label.sType         = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT;
@@ -206,7 +206,7 @@ void Bloom::ApplyBloom(const VkCommandBuffer& cmdBuffer)
     CommandBuffer::EndRenderPass(cmdBuffer);
 }
 
-void Bloom::CreateRenderPasses()
+void BloomPass::CreateRenderPasses()
 {
     // Isolating the bright parts render pass.
     VkAttachmentDescription isolationColorAttachmentDescription;
@@ -348,7 +348,7 @@ void Bloom::CreateRenderPasses()
         "Failed to create a render pass.");
 }
 
-void Bloom::CreateFramebuffers()
+void BloomPass::CreateFramebuffers()
 {
     m_BrightnessIsolatedImage = std::make_unique<Image>(
         EngineInternal::GetContext().GetSurface()->GetVKExtent().width,
@@ -413,7 +413,7 @@ void Bloom::CreateFramebuffers()
         m_MergeRenderPass, attachments, EngineInternal::GetContext().GetSurface()->GetVKExtent().width, EngineInternal::GetContext().GetSurface()->GetVKExtent().height);
 }
 
-void Bloom::SetupDesciptorSets()
+void BloomPass::SetupDesciptorSets()
 {
     // Brightness filter descriptor set
     VkDescriptorSetAllocateInfo allocInfo{};
@@ -515,7 +515,7 @@ void Bloom::SetupDesciptorSets()
     }
 }
 
-void Bloom::SetupPipelines()
+void BloomPass::SetupPipelines()
 {
     auto& context              = EngineInternal::GetContext();
     m_BrightnessFilterPipeline = PipelineBuilder(context)

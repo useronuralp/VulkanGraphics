@@ -35,13 +35,7 @@ Mesh::Mesh(const float* InVertices, uint32_t InFloatCount, size_t InVertexCount,
     }
 }
 
-Mesh::~Mesh()
-{
-    for (const auto& sampler : _Samplers)
-    {
-        vkDestroySampler(EngineInternal::GetContext().GetDevice()->GetVKDevice(), sampler, nullptr);
-    }
-}
+Mesh::~Mesh() = default;
 
 const std::vector<float>& Mesh::GetVertices() const
 {
@@ -86,24 +80,4 @@ Ref<Image> Mesh::GetRoughnessMetallic() const
 Ref<Image> Mesh::GetCubemapTexture() const
 {
     return _CubemapTexture;
-}
-
-void Mesh::SetDescriptorSet(VkDescriptorSet InSet)
-{
-    _DescriptorSet = InSet;
-}
-
-const VkDescriptorSet& Mesh::GetDescriptorSet() const
-{
-    return _DescriptorSet;
-}
-
-void Mesh::AddSampler(VkSampler InSampler)
-{
-    _Samplers.push_back(InSampler);
-}
-
-const std::vector<VkSampler>& Mesh::GetSamplers() const
-{
-    return _Samplers;
 }

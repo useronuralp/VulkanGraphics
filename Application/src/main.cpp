@@ -7,11 +7,156 @@
 #include "Engine/SceneObject.h"
 #include "Engine/StaticMeshObject.h"
 
+#include <imgui.h>
+#include <random>
+
+namespace
+{
+// A torch's light and sparks sit this far above it, and its flame a little higher.
+const glm::vec3 kTorchLightOffset(0.0f, 0.22f, 0.0f);
+const glm::vec3 kTorchFlameOffset(0.0f, 0.28f, 0.0f);
+
+// ── Raster scene: what changes each frame ───────────────
+// The renderer only draws what the scene holds. Everything that moves or flickers by itself is done here, every frame
+// (Engine::SetUpdateCallback), along with a window for moving things around.
+class RasterSceneAnimation
+{
+   public:
+    struct Torch
+    {
+        Ref<TorchFireGroup> Parts;
+        float               MinIntensity; // the light flickers between these
+        float               MaxIntensity;
+    };
+
+    Ref<LightObject>                   Sun;
+    Ref<StaticMeshObject>              Helmet;
+    std::vector<Ref<StaticMeshObject>> Emissives;
+    std::vector<Torch>                 Torches;
+    Ref<LightObject>                   RedLight;
+    Ref<StaticMeshObject>              RedLightCube; // shows where the red light is
+
+    void Update(float InDeltaTime)
+    {
+        DrawWindow();
+        FlickerTorches(InDeltaTime);
+        AnimateFlames(InDeltaTime);
+        Helmet->Rotate(kHelmetSpinDegreesPerSecond * InDeltaTime, glm::vec3(0.0f, 1.0f, 0.0f));
+        RedLightCube->SetPosition(RedLight->GetPosition());
+    }
+
+    static void PlaceTorch(TorchFireGroup& InTorch, const glm::vec3& InPosition)
+    {
+        InTorch.Torch->SetPosition(InPosition);
+        InTorch.Light->SetPosition(InPosition + kTorchLightOffset);
+        InTorch.Sparks->SetEmitterPosition(InPosition + kTorchLightOffset);
+        InTorch.Flame->SetEmitterPosition(InPosition + kTorchFlameOffset);
+    }
+
+   private:
+    static constexpr float kHelmetSpinDegreesPerSecond = 2.0f;
+    static constexpr float kFlickerInterval            = 0.1f; // seconds between new torch intensities
+
+    // The flame is a sprite sheet of 12 x 6 frames, played once a second.
+    static constexpr int   kFlameColumns   = 12;
+    static constexpr int   kFlameRows      = 6;
+    static constexpr int   kFlameFrames    = kFlameColumns * kFlameRows;
+    static constexpr float kFlameFrameTime = 1.0f / kFlameFrames;
+
+    void FlickerTorches(float InDeltaTime)
+    {
+        _FlickerTimer -= InDeltaTime;
+        if (_FlickerTimer > 0.0f)
+        {
+            return;
+        }
+        _FlickerTimer = kFlickerInterval;
+
+        for (const Torch& torch : Torches)
+        {
+            torch.Parts->Light->SetIntensity(std::uniform_real_distribution<float>(torch.MinIntensity, torch.MaxIntensity)(_Random));
+        }
+    }
+
+    void AnimateFlames(float InDeltaTime)
+    {
+        _FlameTimer += InDeltaTime;
+        while (_FlameTimer >= kFlameFrameTime)
+        {
+            _FlameTimer -= kFlameFrameTime;
+            _FlameFrame = (_FlameFrame + 1) % kFlameFrames;
+        }
+
+        // The offsets are the frame's far edges in texture coordinates (particle.frag subtracts one cell from them).
+        const float rowOffset    = static_cast<float>(_FlameFrame % kFlameColumns + 1) / kFlameColumns;
+        const float columnOffset = static_cast<float>(_FlameFrame / kFlameColumns + 1) / kFlameRows;
+        for (const Torch& torch : Torches)
+        {
+            torch.Parts->Flame->RowOffset    = rowOffset;
+            torch.Parts->Flame->ColumnOffset = columnOffset;
+        }
+    }
+
+    void DrawWindow()
+    {
+        // Below the renderer's window the first time (ImGui remembers it in imgui.ini after that).
+        ImGui::SetNextWindowPos(ImVec2(60.0f, 400.0f), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(530.0f, 0.0f), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Scene");
+
+        glm::vec3 sunPosition = Sun->GetPosition();
+        if (ImGui::DragFloat3("Directional Light", &sunPosition.x, 0.1f, -50, 50))
+        {
+            Sun->SetPosition(sunPosition);
+        }
+
+        glm::vec3 helmetPosition = Helmet->GetPosition();
+        if (ImGui::DragFloat3("Helmet", &helmetPosition.x, 0.01f, -10, 10))
+        {
+            Helmet->SetPosition(helmetPosition);
+        }
+
+        for (const Ref<StaticMeshObject>& emissive : Emissives)
+        {
+            glm::vec3 position = emissive->GetPosition();
+            if (ImGui::DragFloat3(emissive->GetName().c_str(), &position.x, 0.01f, -10, 10))
+            {
+                emissive->SetPosition(position);
+            }
+        }
+
+        for (const Torch& torch : Torches)
+        {
+            glm::vec3 position = torch.Parts->Torch->GetPosition();
+            if (ImGui::DragFloat3(torch.Parts->Torch->GetName().c_str(), &position.x, 0.01f, -10, 10))
+            {
+                PlaceTorch(*torch.Parts, position);
+            }
+        }
+
+        glm::vec3 redLightPosition = RedLight->GetPosition();
+        if (ImGui::DragFloat3("Red Light", &redLightPosition.x, 0.01f, -10, 10))
+        {
+            RedLight->SetPosition(redLightPosition);
+        }
+
+        ImGui::End();
+    }
+
+    std::mt19937 _Random{ std::random_device{}() };
+    float        _FlickerTimer = 0.0f;
+    float        _FlameTimer   = 0.0f;
+    int          _FlameFrame   = 0;
+};
+} // namespace
+
 static Ref<Scene> CreateScene()
 {
     auto& engine = Engine::Get();
     auto  scene  = make_s<Scene>();
     scene->SetCamera(engine.GetCamera());
+
+    auto animation = make_s<RasterSceneAnimation>();
 
     // ── Sponza ──────────────────────────────────────────────
     auto sponzaModel = engine.LoadModel(
@@ -34,6 +179,7 @@ static Ref<Scene> CreateScene()
     helmet->SetMaterial(engine.GetPBRMaterial());
     helmet->SetCastsShadow(true);
     scene->AddMeshObject(helmet);
+    animation->Helmet = helmet;
 
     // ── Torches ─────────────────────────────────────────────
     auto torchModel = engine.LoadModel(
@@ -47,13 +193,15 @@ static Ref<Scene> CreateScene()
     {
         glm::vec3 Position;
         float     RotationDeg;
+        float     MinIntensity; // the light flickers between these
+        float     MaxIntensity;
     };
 
     std::vector<TorchPlacement> torchPlacements = {
-        { { 2.450f, 1.3f, 0.810f }, 90.0f },
-        { { 0.610f, 1.3f, -1.170f }, -90.0f },
-        { { 0.610f, 1.3f, 0.810f }, 90.0f },
-        { { 2.450f, 1.3f, -1.170f }, -90.0f },
+        { { 2.450f, 1.3f, 0.810f }, 90.0f, 12.5f, 25.0f },
+        { { 0.610f, 1.3f, -1.170f }, -90.0f, 37.5f, 50.0f },
+        { { 0.610f, 1.3f, 0.810f }, 90.0f, 6.25f, 12.5f },
+        { { 2.450f, 1.3f, -1.170f }, -90.0f, 12.5f, 25.0f },
     };
 
     for (int i = 0; i < torchPlacements.size(); i++)
@@ -69,7 +217,7 @@ static Ref<Scene> CreateScene()
         scene->AddMeshObject(torchObj);
 
         auto light = make_s<LightObject>("Torch Light " + std::to_string(i + 1), LightType::Point);
-        light->SetPosition(placement.Position + glm::vec3(0.0f, 0.22f, 0.0f));
+        light->SetPosition(placement.Position + kTorchLightOffset);
         light->SetColor(glm::vec3(0.97f, 0.76f, 0.46f));
         light->SetIntensity(25.0f);
         light->SetCastsShadow(true);
@@ -82,7 +230,7 @@ static Ref<Scene> CreateScene()
         sparkSpecs.SphereRadius        = 0.05f;
         sparkSpecs.ImmortalParticle    = false;
         sparkSpecs.ParticleSize        = 0.5f;
-        sparkSpecs.EmitterPos          = placement.Position + glm::vec3(0.0f, 0.22f, 0.0f);
+        sparkSpecs.EmitterPos          = placement.Position + kTorchLightOffset;
         sparkSpecs.ParticleMinLifetime = 0.1f;
         sparkSpecs.ParticleMaxLifetime = 3.0f;
         sparkSpecs.MinVel              = glm::vec3(-1.0f, 0.1f, -1.0f);
@@ -97,7 +245,7 @@ static Ref<Scene> CreateScene()
         flameSpecs.EnableNoise         = false;
         flameSpecs.SphereRadius        = 0.0f;
         flameSpecs.TrailLength         = 0;
-        flameSpecs.EmitterPos          = placement.Position + glm::vec3(0.0f, 0.28f, 0.0f);
+        flameSpecs.EmitterPos          = placement.Position + kTorchFlameOffset;
         flameSpecs.ParticleMinLifetime = 0.1f;
         flameSpecs.ParticleMaxLifetime = 1.5f;
         flameSpecs.MinVel              = glm::vec3(0.0f);
@@ -110,6 +258,7 @@ static Ref<Scene> CreateScene()
         flame->ColumnOffset            = 0.0f;
 
         scene->AddTorchGroup(torchObj, light, sparks, flame);
+        animation->Torches.push_back({ scene->GetTorchGroups().back(), placement.MinIntensity, placement.MaxIntensity });
     }
 
     // ── Directional Light ───────────────────────────────────
@@ -119,6 +268,7 @@ static Ref<Scene> CreateScene()
     dirLight->SetColor(glm::vec3(1.0f));
     dirLight->SetCastsShadow(true);
     scene->SetDirectionalLight(dirLight);
+    animation->Sun = dirLight;
 
     // ── Sword ───────────────────────────────────────────────
     auto swordModel = engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS);
@@ -129,7 +279,9 @@ static Ref<Scene> CreateScene()
     sword->Rotate(90, glm::vec3(0, 1, 0));
     sword->SetScale(glm::vec3(0.7f));
     sword->SetMaterial(engine.GetEmissiveMaterial());
+    sword->SetEmission(glm::vec3(0.1f, 3.0f, 0.1f), 1.0f); // flat green, bright enough to bloom
     scene->AddEmissiveObject(sword);
+    animation->Emissives.push_back(sword);
 
     // ── Skybox ──────────────────────────────────────────────
     const uint32_t vertexCount               = 3 * 6 * 6;
@@ -161,7 +313,9 @@ static Ref<Scene> CreateScene()
     debugCube->SetPosition(glm::vec3(-0.3f, 3.190f, -0.180f));
     debugCube->SetScale(glm::vec3(0.05f));
     debugCube->SetMaterial(engine.GetCubeMaterial());
+    debugCube->SetEmission(glm::vec3(4.5f, 1.0f, 1.0f), 1.0f);
     scene->AddDebugObject(debugCube);
+    animation->RedLightCube = debugCube;
 
     // ── Red Point Light ─────────────────────────────────────
     auto redLight = make_s<LightObject>("Red Light", LightType::Point);
@@ -170,6 +324,7 @@ static Ref<Scene> CreateScene()
     redLight->SetIntensity(500.0f);
     redLight->SetCastsShadow(true);
     scene->AddPointLight(redLight);
+    animation->RedLight = redLight;
 
     // ── Ambient Particles ───────────────────────────────────
     ParticleSpecs ambientSpecs{};
@@ -186,6 +341,8 @@ static Ref<Scene> CreateScene()
     ambientSpecs.MaxVel              = glm::vec3(0.3f, 0.3f, 0.3f);
 
     scene->SetAmbientParticles(engine.CreateParticleSystem(ambientSpecs, dustTexture));
+
+    engine.SetUpdateCallback([animation](float InDeltaTime) { animation->Update(InDeltaTime); });
 
     return scene;
 }

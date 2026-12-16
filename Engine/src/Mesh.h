@@ -45,14 +45,6 @@ class Mesh
 
     const MaterialParams& GetMaterialParams() const;
 
-    // Descriptor set — created externally by MeshBinding
-    void                   SetDescriptorSet(VkDescriptorSet InSet);
-    const VkDescriptorSet& GetDescriptorSet() const;
-
-    // Samplers — created externally, stored here for lifetime management
-    void                          AddSampler(VkSampler InSampler);
-    const std::vector<VkSampler>& GetSamplers() const;
-
    private:
     Mesh() = default;
 
@@ -69,9 +61,6 @@ class Mesh
     Mesh(const float* InVertices, uint32_t InFloatCount, size_t InVertexCount, const Ref<Image>& InTexture = nullptr);
 
     ~Mesh();
-
-    VkDescriptorSet        _DescriptorSet = VK_NULL_HANDLE;
-    std::vector<VkSampler> _Samplers;
 
     std::vector<float>    _Vertices; // interleaved floats, not vertices
     std::vector<uint32_t> _Indices;

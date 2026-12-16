@@ -1,4 +1,5 @@
 #pragma once
+#include "MaterialTextureTable.h"
 #include "RayTracingContext.h"
 #include "Renderer.h"
 
@@ -199,8 +200,8 @@ class VulkanPathTracer : public VulkanRendererBase
 
     // Every distinct material texture of the scene, in the order of the bindless array (records index into it),
     // and the one sampler all of them are read with.
-    std::vector<Ref<Image>> _SceneTextures;
-    VkSampler               _TextureSampler = VK_NULL_HANDLE;
+    MaterialTextureTable _SceneTextures{ kMaxSceneTextures };
+    VkSampler            _TextureSampler = VK_NULL_HANDLE;
 
     // Lighting, editable in ImGui. The sun starts from the scene's directional light (SetScene).
     float     _SkyIntensity          = 1.0f;
@@ -217,7 +218,7 @@ class VulkanPathTracer : public VulkanRendererBase
 
     // Bloom (path traced view only). Intensity: how much of the blurred emission is added; radius: how far each
     // upsample step spreads it.
-    Unique<PathTracerBloom> _Bloom;
+    Unique<PathTracerBloom> _BloomPass;
     float                   _BloomIntensity = 0.05f;
     float                   _BloomRadius    = 1.0f;
 

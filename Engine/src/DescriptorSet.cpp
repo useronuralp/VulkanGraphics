@@ -46,6 +46,18 @@ const VkDescriptorPool& DescriptorPool::GetDescriptorPool() const
     return _DescriptorPool;
 }
 
+VkDescriptorSet DescriptorPool::Allocate(DescriptorSetLayout& InLayout) const
+{
+    VkDescriptorSetAllocateInfo allocInfo{ VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
+    allocInfo.descriptorPool     = _DescriptorPool;
+    allocInfo.descriptorSetCount = 1;
+    allocInfo.pSetLayouts        = &InLayout.GetDescriptorLayout();
+
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    ENSURE(vkAllocateDescriptorSets(EngineInternal::GetContext().GetDevice()->GetVKDevice(), &allocInfo, &set) == VK_SUCCESS, "Failed to allocate a descriptor set.");
+    return set;
+}
+
 DescriptorSetLayout::DescriptorSetLayout(const std::vector<DescriptorBinding>& InBindings) : _Bindings(InBindings)
 {
     std::vector<VkDescriptorSetLayoutBinding> vkBindings(InBindings.size());

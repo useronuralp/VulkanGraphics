@@ -3,8 +3,8 @@
 #include "DeviceRequirements.h"
 #include "Engine.h"
 #include "EngineInternal.h"
+#include "Renderer/ForwardRenderer.h"
 #include "Renderer/PathTracer.h"
-#include "Renderer/Renderer.h"
 #include "Surface.h"
 #include "Swapchain.h"
 #include "VulkanContext.h"
@@ -135,6 +135,10 @@ void EngineInternal::Run()
         }
 
         _Renderer->RenderImGui();
+        if (_UpdateCallback)
+        {
+            _UpdateCallback(deltaTime);
+        }
         _Renderer->RenderFrame(deltaTime);
         _Renderer->EndFrame();
 
@@ -144,6 +148,9 @@ void EngineInternal::Run()
 EngineInternal::~EngineInternal()
 {
     // Order matters here
+    // The app's callback usually holds scene objects, which own GPU resources: let go of them while the device exists.
+    _UpdateCallback = nullptr;
+
     if (_Renderer)
     {
         _Renderer->Cleanup();

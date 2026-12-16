@@ -98,16 +98,15 @@ class ParticleSystem
     VkDescriptorSet m_DescriptorSet;
 
    private:
-    // Link the global UBO with this member from outside of the class.
-    VkBuffer* m_ParticleUBOBuffer;
-
     float rnd(float min, float max);
     void  InitParticle(Particle* particle, glm::vec3 emitterPos);
     void  InitTrail(Particle* particle, glm::vec4 pos, float alpha, float size);
     void  SetupParticles();
 
    public:
-    void        SetUBO(VkBuffer& buffer, size_t writeRange, size_t offset);
+    // Binding 0: the first writeRange bytes of a slice of the renderer's per-frame uniform buffer. It's a dynamic
+    // uniform buffer, so Draw says which frame's slice to read (uniformOffset).
+    void        SetUBO(VkBuffer buffer, size_t writeRange);
     void        UpdateParticles(float deltaTime);
     inline void SetEmitterPosition(const glm::vec3& pos)
     {
@@ -117,5 +116,5 @@ class ParticleSystem
             particle.Position = glm::vec4(pos, 0.0f);
         }
     }
-    void Draw(const VkCommandBuffer& cmdBuffer, const VkPipelineLayout& pipelineLayout);
+    void Draw(const VkCommandBuffer& cmdBuffer, const VkPipelineLayout& pipelineLayout, uint32_t uniformOffset);
 };
