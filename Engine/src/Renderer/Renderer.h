@@ -19,7 +19,8 @@ class RendererInterface
 
     virtual void Init()                                    = 0;
     virtual bool BeginFrame()                              = 0;
-    virtual void RenderFrame(float DeltaTime)              = 0;
+    virtual void Update(float InDeltaTime)                 = 0;
+    virtual void RenderFrame()                             = 0;
     virtual void EndFrame()                                = 0;
     virtual void InitImGui()                               = 0;
     virtual void RenderImGui()                             = 0;
@@ -48,6 +49,7 @@ class VulkanRendererBase : public RendererInterface
 
     // RendererInterface — shared implementations
     bool BeginFrame() override;
+    void Update(float InDeltaTime) override;
     void EndFrame() override;
     void InitImGui() override;
     void RenderImGui() override;
@@ -89,5 +91,6 @@ class VulkanRendererBase : public RendererInterface
     VkDescriptorPool          _ImGuiPool;
     ImGui_ImplVulkan_InitInfo _ImGuiInitInfo;
 
-    float _DeltaTime = 0.0f;
+    float _DeltaTime  = 0.0f;
+    int   _FrameCount = 0;
 };

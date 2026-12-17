@@ -50,7 +50,8 @@ class VulkanPathTracer : public VulkanRendererBase
 
     // RendererInterface
     void Init() override;
-    void RenderFrame(float InDeltaTime) override;
+    void RenderFrame() override;
+    void Update(float InDeltaTime) override;
     void Cleanup() override;
     void SetScene(const Ref<Scene>& InScene) override;
 
@@ -227,10 +228,9 @@ class VulkanPathTracer : public VulkanRendererBase
     DisplayPushConstants _DisplayParams;
 
     // Accumulation. _AccumulatedFrames = samples per pixel in the image right now (1 per frame); reset whenever
-    // what the camera sees changes. _FrameIndex only ever counts up: it seeds the RNG, and reusing seeds after
-    // a reset would replay the same noise.
+    // what the camera sees changes. _FrameCount (VulkanRendererBase) only ever counts up: it seeds the RNG, and
+    // reusing seeds after a reset would replay the same noise.
     uint32_t  _AccumulatedFrames = 0;
-    uint32_t  _FrameIndex        = 0;
     glm::mat4 _LastViewProjection{ 0.0f };
 
     // Scattering events per path, editable in ImGui. 0 = only emitters visible, 1 = direct lighting,

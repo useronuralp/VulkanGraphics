@@ -4,8 +4,6 @@
 #include "VulkanContext.h"
 #include "core.h"
 
-#include <functional>
-
 class VulkanForwardRenderer;
 
 struct FrameSync
@@ -21,6 +19,7 @@ class EngineInternal
 {
    public:
     static VulkanContext& GetContext();
+    static FrameSync& GetFrameSync();
 
     ~EngineInternal();
 
@@ -36,7 +35,7 @@ class EngineInternal
 
     float DeltaTime();
     void  PollEvents();
-    void  CreateSynchronizationPrimitives();
+    void  SetupFrameSync();
 
     // Typed access for the parts of the Engine API that only exist on the rasterizer (materials, particles,
     // raster model bindings). Null when another renderer is active. The only place we downcast _Renderer.
@@ -50,9 +49,6 @@ class EngineInternal
     Ref<class Camera>     _Camera        = nullptr;
     Ref<class Scene>      _ActiveScene   = nullptr;
     float                 _LastFrameTime = 0.0f;
-
-    // The app's per-frame update (Engine::SetUpdateCallback). Runs after ImGui's NewFrame, before RenderFrame.
-    std::function<void(float)> _UpdateCallback;
 
     friend class Engine;
 };

@@ -116,7 +116,7 @@ class TopLevelAccelerationStructure
     TopLevelAccelerationStructure& operator=(const TopLevelAccelerationStructure&) = delete;
 
     // Records a full rebuild from InInstances, with the barriers that order it against the rays traced before
-    // and after it. InFrame picks the instance buffer (GFrameSync.CurrentBufferIndex).
+    // and after it. InFrame picks the instance buffer (EngineInternal::GetFrameSync().CurrentBufferIndex).
     void RecordBuild(VkCommandBuffer InCmd, uint32_t InFrame, const std::vector<VkAccelerationStructureInstanceKHR>& InInstances);
 
     VkAccelerationStructureKHR GetHandle() const;

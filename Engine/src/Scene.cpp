@@ -132,8 +132,43 @@ Ref<ParticleSystem> Scene::GetAmbientParticles() const
 
 void Scene::Update(float InDeltaTime)
 {
+    // Every object's own update callback (SceneObject::SetUpdateCallback) first: they move and animate things the
+    // particles below copy (a torch's emitter position, its flame's sprite-sheet frame).
+    // Debug objects last: they usually mark where something else is (a light), so they should see where it is now.
+    for (auto& obj : _MeshObjects)
+    {
+        obj->Update(InDeltaTime);
+    }
+
+    for (auto& obj : _EmissiveObjects)
+    {
+        obj->Update(InDeltaTime);
+    }
+
+    if (_Skybox)
+    {
+        _Skybox->Update(InDeltaTime);
+    }
+
+    for (auto& pointLight : _PointLights)
+    {
+        pointLight->Update(InDeltaTime);
+    }
+
+    if (_DirectionalLight)
+    {
+        _DirectionalLight->Update(InDeltaTime);
+    }
+
+    for (auto& obj : _DebugObjects)
+    {
+        obj->Update(InDeltaTime);
+    }
+
+    // TODO: This part needs rework as things are super hard coded for the time being. Need a more modular way to go through the scene objects in one go later.
     for (auto& group : _TorchGroups)
     {
+        // TODO: Hardcoded update, can't be changed from tha application for now.
         if (group->Sparks)
         {
             group->Sparks->UpdateParticles(InDeltaTime);
@@ -146,6 +181,7 @@ void Scene::Update(float InDeltaTime)
 
     if (_AmbientParticles)
     {
+        // TODO: Hardcoded update, can't be changed from tha application for now.
         _AmbientParticles->UpdateParticles(InDeltaTime);
     }
 }

@@ -1,5 +1,3 @@
-#include "Renderer.h"
-
 #include "Camera.h"
 #include "CommandBuffer.h"
 #include "Device.h"
@@ -7,7 +5,9 @@
 #include "Framebuffer.h"
 #include "Instance.h"
 #include "PhysicalDevice.h"
+#include "Renderer.h"
 #include "Renderer/RenderPass.h"
+#include "Scene.h"
 #include "Surface.h"
 #include "Swapchain.h"
 #include "VulkanContext.h"
@@ -15,8 +15,6 @@
 
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_vulkan.h>
-
-extern FrameSync GFrameSync;
 
 // VulkanRendererBase
 VulkanRendererBase::VulkanRendererBase(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera)
@@ -26,13 +24,14 @@ VulkanRendererBase::VulkanRendererBase(VulkanContext& InContext, Ref<Swapchain> 
 
 bool VulkanRendererBase::BeginFrame()
 {
-    auto device = _Context.GetDevice()->GetVKDevice();
+    const auto  device     = _Context.GetDevice()->GetVKDevice();
+    const auto& sFrameSync = EngineInternal::GetFrameSync();
 
-    vkWaitForFences(device, 1, &GFrameSync.InFlightFences[GFrameSync.CurrentBufferIndex], VK_TRUE, UINT64_MAX);
-    vkResetFences(device, 1, &GFrameSync.InFlightFences[GFrameSync.CurrentBufferIndex]);
+    vkWaitForFences(device, 1, &sFrameSync.InFlightFences[sFrameSync.CurrentBufferIndex], VK_TRUE, UINT64_MAX);
+    vkResetFences(device, 1, &sFrameSync.InFlightFences[sFrameSync.CurrentBufferIndex]);
 
     VkResult result = vkAcquireNextImageKHR(
-        device, _Swapchain->GetHandle(), UINT64_MAX, GFrameSync.AcquireFinishedSemaphores[GFrameSync.CurrentBufferIndex], VK_NULL_HANDLE, &_CurrentSwapchainImageIndex);
+        device, _Swapchain->GetHandle(), UINT64_MAX, sFrameSync.AcquireFinishedSemaphores[sFrameSync.CurrentBufferIndex], VK_NULL_HANDLE, &_CurrentSwapchainImageIndex);
 
     if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR || _Context.GetWindow()->IsWindowResized())
     {
@@ -48,6 +47,17 @@ bool VulkanRendererBase::BeginFrame()
     return true;
 }
 
+// The renderers check there is a scene before calling this.
+void VulkanRendererBase::Update(float InDeltaTime)
+{
+    _DeltaTime = InDeltaTime;
+    _FrameCount++;
+
+    // What the scene does by itself each frame: particles, and every object's own update callback. Before the renderer
+    // reads the scene, so whatever the callbacks move shows up this frame.
+    _Scene->Update(InDeltaTime);
+}
+
 void VulkanRendererBase::EndFrame()
 {
     if (!ImGui::GetIO().WantCaptureMouse)
@@ -60,23 +70,25 @@ void VulkanRendererBase::EndFrame()
     VkPipelineStageFlags waitStages[] = { VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT };
     VkSubmitInfo         submitInfo{};
 
+    const auto& sFrameSync          = EngineInternal::GetFrameSync();
+
     submitInfo.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     submitInfo.waitSemaphoreCount   = 1;
-    submitInfo.pWaitSemaphores      = &GFrameSync.AcquireFinishedSemaphores[GFrameSync.CurrentBufferIndex];
+    submitInfo.pWaitSemaphores      = &sFrameSync.AcquireFinishedSemaphores[sFrameSync.CurrentBufferIndex];
     submitInfo.pWaitDstStageMask    = waitStages;
     submitInfo.commandBufferCount   = 1;
-    submitInfo.pCommandBuffers      = &_CmdBuffers[GFrameSync.CurrentBufferIndex];
+    submitInfo.pCommandBuffers      = &_CmdBuffers[sFrameSync.CurrentBufferIndex];
     submitInfo.signalSemaphoreCount = 1;
-    submitInfo.pSignalSemaphores    = &GFrameSync.RenderingCompleteSemaphores[_CurrentSwapchainImageIndex];
+    submitInfo.pSignalSemaphores    = &sFrameSync.RenderingCompleteSemaphores[_CurrentSwapchainImageIndex];
 
-    ENSURE(vkQueueSubmit(queue, 1, &submitInfo, GFrameSync.InFlightFences[GFrameSync.CurrentBufferIndex]) == VK_SUCCESS, "Failed to submit draw command buffer!");
+    ENSURE(vkQueueSubmit(queue, 1, &submitInfo, sFrameSync.InFlightFences[sFrameSync.CurrentBufferIndex]) == VK_SUCCESS, "Failed to submit draw command buffer!");
 
     VkSwapchainKHR   swapchain = _Swapchain->GetHandle();
     VkPresentInfoKHR presentInfo{};
 
     presentInfo.sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
     presentInfo.waitSemaphoreCount = 1;
-    presentInfo.pWaitSemaphores    = &GFrameSync.RenderingCompleteSemaphores[_CurrentSwapchainImageIndex];
+    presentInfo.pWaitSemaphores    = &sFrameSync.RenderingCompleteSemaphores[_CurrentSwapchainImageIndex];
     presentInfo.swapchainCount     = 1;
     presentInfo.pSwapchains        = &swapchain;
     presentInfo.pImageIndices      = &_CurrentSwapchainImageIndex;

@@ -10,158 +10,65 @@
 #include <imgui.h>
 #include <random>
 
+// TODO: need to move these vars out of here.
 namespace
 {
-// A torch's light and sparks sit this far above it, and its flame a little higher.
 const glm::vec3 kTorchLightOffset(0.0f, 0.22f, 0.0f);
 const glm::vec3 kTorchFlameOffset(0.0f, 0.28f, 0.0f);
 
-// ── Raster scene: what changes each frame ───────────────
-// The renderer only draws what the scene holds. Everything that moves or flickers by itself is done here, every frame
-// (Engine::SetUpdateCallback), along with a window for moving things around.
-class RasterSceneAnimation
+constexpr float kHelmetSpinDegreesPerSecond = 2.0f;
+constexpr float kFlickerInterval            = 0.1f;
+
+constexpr int   kFlameColumns               = 12;
+constexpr int   kFlameRows                  = 6;
+constexpr int   kFlameFrames                = kFlameColumns * kFlameRows;
+constexpr float kFlameFrameTime             = 1.0f / kFlameFrames;
+
+bool DragPositionInSceneWindow(const std::string& InLabel, glm::vec3& InOutPosition, float InSpeed, float InRange)
 {
-   public:
-    struct Torch
-    {
-        Ref<TorchFireGroup> Parts;
-        float               MinIntensity; // the light flickers between these
-        float               MaxIntensity;
-    };
-
-    Ref<LightObject>                   Sun;
-    Ref<StaticMeshObject>              Helmet;
-    std::vector<Ref<StaticMeshObject>> Emissives;
-    std::vector<Torch>                 Torches;
-    Ref<LightObject>                   RedLight;
-    Ref<StaticMeshObject>              RedLightCube; // shows where the red light is
-
-    void Update(float InDeltaTime)
-    {
-        DrawWindow();
-        FlickerTorches(InDeltaTime);
-        AnimateFlames(InDeltaTime);
-        Helmet->Rotate(kHelmetSpinDegreesPerSecond * InDeltaTime, glm::vec3(0.0f, 1.0f, 0.0f));
-        RedLightCube->SetPosition(RedLight->GetPosition());
-    }
-
-    static void PlaceTorch(TorchFireGroup& InTorch, const glm::vec3& InPosition)
-    {
-        InTorch.Torch->SetPosition(InPosition);
-        InTorch.Light->SetPosition(InPosition + kTorchLightOffset);
-        InTorch.Sparks->SetEmitterPosition(InPosition + kTorchLightOffset);
-        InTorch.Flame->SetEmitterPosition(InPosition + kTorchFlameOffset);
-    }
-
-   private:
-    static constexpr float kHelmetSpinDegreesPerSecond = 2.0f;
-    static constexpr float kFlickerInterval            = 0.1f; // seconds between new torch intensities
-
-    // The flame is a sprite sheet of 12 x 6 frames, played once a second.
-    static constexpr int   kFlameColumns   = 12;
-    static constexpr int   kFlameRows      = 6;
-    static constexpr int   kFlameFrames    = kFlameColumns * kFlameRows;
-    static constexpr float kFlameFrameTime = 1.0f / kFlameFrames;
-
-    void FlickerTorches(float InDeltaTime)
-    {
-        _FlickerTimer -= InDeltaTime;
-        if (_FlickerTimer > 0.0f)
-        {
-            return;
-        }
-        _FlickerTimer = kFlickerInterval;
-
-        for (const Torch& torch : Torches)
-        {
-            torch.Parts->Light->SetIntensity(std::uniform_real_distribution<float>(torch.MinIntensity, torch.MaxIntensity)(_Random));
-        }
-    }
-
-    void AnimateFlames(float InDeltaTime)
-    {
-        _FlameTimer += InDeltaTime;
-        while (_FlameTimer >= kFlameFrameTime)
-        {
-            _FlameTimer -= kFlameFrameTime;
-            _FlameFrame = (_FlameFrame + 1) % kFlameFrames;
-        }
-
-        // The offsets are the frame's far edges in texture coordinates (particle.frag subtracts one cell from them).
-        const float rowOffset    = static_cast<float>(_FlameFrame % kFlameColumns + 1) / kFlameColumns;
-        const float columnOffset = static_cast<float>(_FlameFrame / kFlameColumns + 1) / kFlameRows;
-        for (const Torch& torch : Torches)
-        {
-            torch.Parts->Flame->RowOffset    = rowOffset;
-            torch.Parts->Flame->ColumnOffset = columnOffset;
-        }
-    }
-
-    void DrawWindow()
-    {
-        // Below the renderer's window the first time (ImGui remembers it in imgui.ini after that).
-        ImGui::SetNextWindowPos(ImVec2(60.0f, 400.0f), ImGuiCond_FirstUseEver);
-        ImGui::SetNextWindowSize(ImVec2(530.0f, 0.0f), ImGuiCond_FirstUseEver);
-        ImGui::Begin("Scene");
-
-        glm::vec3 sunPosition = Sun->GetPosition();
-        if (ImGui::DragFloat3("Directional Light", &sunPosition.x, 0.1f, -50, 50))
-        {
-            Sun->SetPosition(sunPosition);
-        }
-
-        glm::vec3 helmetPosition = Helmet->GetPosition();
-        if (ImGui::DragFloat3("Helmet", &helmetPosition.x, 0.01f, -10, 10))
-        {
-            Helmet->SetPosition(helmetPosition);
-        }
-
-        for (const Ref<StaticMeshObject>& emissive : Emissives)
-        {
-            glm::vec3 position = emissive->GetPosition();
-            if (ImGui::DragFloat3(emissive->GetName().c_str(), &position.x, 0.01f, -10, 10))
-            {
-                emissive->SetPosition(position);
-            }
-        }
-
-        for (const Torch& torch : Torches)
-        {
-            glm::vec3 position = torch.Parts->Torch->GetPosition();
-            if (ImGui::DragFloat3(torch.Parts->Torch->GetName().c_str(), &position.x, 0.01f, -10, 10))
-            {
-                PlaceTorch(*torch.Parts, position);
-            }
-        }
-
-        glm::vec3 redLightPosition = RedLight->GetPosition();
-        if (ImGui::DragFloat3("Red Light", &redLightPosition.x, 0.01f, -10, 10))
-        {
-            RedLight->SetPosition(redLightPosition);
-        }
-
-        ImGui::End();
-    }
-
-    std::mt19937 _Random{ std::random_device{}() };
-    float        _FlickerTimer = 0.0f;
-    float        _FlameTimer   = 0.0f;
-    int          _FlameFrame   = 0;
-};
+    // TODO: IMGUI calls here are a big red flag need a central location for the UI code, for now this helper creates a debug window for the movable objects in the scene.
+    ImGui::SetNextWindowPos(ImVec2(60.0f, 400.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(530.0f, 0.0f), ImGuiCond_FirstUseEver);
+    const bool visible = ImGui::Begin("Scene"); // false while collapsed
+    const bool dragged = visible && ImGui::DragFloat3(InLabel.c_str(), &InOutPosition.x, InSpeed, -InRange, InRange);
+    ImGui::End();
+    return dragged;
+}
 } // namespace
 
-static Ref<Scene> CreateScene()
+// Usage: App.exe [-pathtracer | -pt] [-rasterizer | -rs]   (default: rasterizer)
+// In Visual Studio: Project Properties > Debugging > Command Arguments.
+static RendererType ParseRendererType(int argc, char** argv)
 {
-    auto& engine = Engine::Get();
-    auto  scene  = make_s<Scene>();
+    RendererType type = RendererType::Rasterizer;
+    for (int i = 1; i < argc; i++)
+    {
+        const std::string arg = argv[i];
+        if (arg == "-pathtracer" || arg == "-pt")
+        {
+            type = RendererType::PathTracer;
+        }
+        else if (arg == "-rasterizer" || arg == "-rs")
+        {
+            type = RendererType::Rasterizer;
+        }
+    }
+    return type;
+}
+
+static Ref<Scene> CreateRasterScene()
+{
+    // Everything that moves, flickers or has a row in the "Scene" window does it from its own update callback, which
+    // Scene::Update runs every frame. A callback captures its own object as a raw pointer (self), never as a Ref.
+    auto&      engine = Engine::Get();
+    Ref<Scene> scene  = make_s<Scene>();
     scene->SetCamera(engine.GetCamera());
 
-    auto animation = make_s<RasterSceneAnimation>();
-
     // ── Sponza ──────────────────────────────────────────────
-    auto sponzaModel = engine.LoadModel(
-        std::string(SOLUTION_DIR) + "Engine/assets/models/Sponza/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-    auto sponza = make_s<StaticMeshObject>("Sponza", sponzaModel);
+    auto sponza = make_s<StaticMeshObject>(
+        "Sponza",
+        engine.LoadModel(
+            std::string(SOLUTION_DIR) + "Engine/assets/models/Sponza/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV));
 
     sponza->SetScale(glm::vec3(0.005f));
     sponza->SetMaterial(engine.GetPBRMaterial());
@@ -169,19 +76,30 @@ static Ref<Scene> CreateScene()
     scene->AddMeshObject(sponza);
 
     // ── Helmet ──────────────────────────────────────────────
-    auto helmetModel = engine.LoadModel(
-        std::string(SOLUTION_DIR) + "Engine/assets/models/MaleniaHelmet/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-    auto helmet = make_s<StaticMeshObject>("Helmet", helmetModel);
+    auto helmet = make_s<StaticMeshObject>(
+        "Helmet",
+        engine.LoadModel(
+            std::string(SOLUTION_DIR) + "Engine/assets/models/MaleniaHelmet/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV));
 
     helmet->SetPosition(glm::vec3(0.0f, 2.0f, 0.0f));
     helmet->Rotate(90, glm::vec3(0, 1, 0));
     helmet->SetScale(glm::vec3(0.7f));
     helmet->SetMaterial(engine.GetPBRMaterial());
     helmet->SetCastsShadow(true);
+    helmet->SetUpdateCallback(
+        [self = helmet.get()](float InDeltaTime)
+        {
+            glm::vec3 position = self->GetPosition();
+            if (DragPositionInSceneWindow(self->GetName(), position, 0.01f, 10.0f))
+            {
+                self->SetPosition(position);
+            }
+            self->Rotate(kHelmetSpinDegreesPerSecond * InDeltaTime, glm::vec3(0.0f, 1.0f, 0.0f));
+        });
     scene->AddMeshObject(helmet);
-    animation->Helmet = helmet;
 
     // ── Torches ─────────────────────────────────────────────
+    // One model for all four torches.
     auto torchModel = engine.LoadModel(
         std::string(SOLUTION_DIR) + "Engine/assets/models/torch/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
 
@@ -221,6 +139,19 @@ static Ref<Scene> CreateScene()
         light->SetColor(glm::vec3(0.97f, 0.76f, 0.46f));
         light->SetIntensity(25.0f);
         light->SetCastsShadow(true);
+        // Flickers: a new random brightness in the torch's range every kFlickerInterval seconds.
+        std::uniform_real_distribution<float> brightness(placement.MinIntensity, placement.MaxIntensity);
+        light->SetUpdateCallback(
+            [self = light.get(), brightness, random = std::mt19937{ std::random_device{}() }, timer = 0.0f](float InDeltaTime) mutable
+            {
+                timer -= InDeltaTime;
+                if (timer > 0.0f)
+                {
+                    return;
+                }
+                timer = kFlickerInterval;
+                self->SetIntensity(brightness(random));
+            });
         scene->AddPointLight(light);
 
         ParticleSpecs sparkSpecs{};
@@ -257,8 +188,32 @@ static Ref<Scene> CreateScene()
         flame->ColumnCellSize          = 0.166666666666666f;
         flame->ColumnOffset            = 0.0f;
 
+        // Dragging the torch carries its light, sparks and flame along. It also plays its flame's sprite sheet.
+        torchObj->SetUpdateCallback(
+            [self = torchObj.get(), light, sparks, flame, flameTimer = 0.0f, flameFrame = 0](float InDeltaTime) mutable
+            {
+                glm::vec3 position = self->GetPosition();
+                if (DragPositionInSceneWindow(self->GetName(), position, 0.01f, 10.0f))
+                {
+                    self->SetPosition(position);
+                    light->SetPosition(position + kTorchLightOffset);
+                    sparks->SetEmitterPosition(position + kTorchLightOffset);
+                    flame->SetEmitterPosition(position + kTorchFlameOffset);
+                }
+
+                flameTimer += InDeltaTime;
+                while (flameTimer >= kFlameFrameTime)
+                {
+                    flameTimer -= kFlameFrameTime;
+                    flameFrame = (flameFrame + 1) % kFlameFrames;
+                }
+
+                // The offsets are the frame's far edges in texture coordinates (particle.frag subtracts one cell from them).
+                flame->RowOffset    = static_cast<float>(flameFrame % kFlameColumns + 1) / kFlameColumns;
+                flame->ColumnOffset = static_cast<float>(flameFrame / kFlameColumns + 1) / kFlameRows;
+            });
+
         scene->AddTorchGroup(torchObj, light, sparks, flame);
-        animation->Torches.push_back({ scene->GetTorchGroups().back(), placement.MinIntensity, placement.MaxIntensity });
     }
 
     // ── Directional Light ───────────────────────────────────
@@ -267,12 +222,19 @@ static Ref<Scene> CreateScene()
     dirLight->SetIntensity(10.0f);
     dirLight->SetColor(glm::vec3(1.0f));
     dirLight->SetCastsShadow(true);
+    dirLight->SetUpdateCallback(
+        [self = dirLight.get()](float)
+        {
+            glm::vec3 position = self->GetPosition();
+            if (DragPositionInSceneWindow(self->GetName(), position, 0.1f, 50.0f))
+            {
+                self->SetPosition(position);
+            }
+        });
     scene->SetDirectionalLight(dirLight);
-    animation->Sun = dirLight;
 
     // ── Sword ───────────────────────────────────────────────
-    auto swordModel = engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS);
-    auto sword      = make_s<StaticMeshObject>("Sword", swordModel);
+    auto sword = make_s<StaticMeshObject>("Sword", engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS));
 
     sword->SetPosition(glm::vec3(-2, 7, 0));
     sword->Rotate(54, glm::vec3(0, 0, 1));
@@ -280,8 +242,16 @@ static Ref<Scene> CreateScene()
     sword->SetScale(glm::vec3(0.7f));
     sword->SetMaterial(engine.GetEmissiveMaterial());
     sword->SetEmission(glm::vec3(0.1f, 3.0f, 0.1f), 1.0f); // flat green, bright enough to bloom
+    sword->SetUpdateCallback(
+        [self = sword.get()](float)
+        {
+            glm::vec3 position = self->GetPosition();
+            if (DragPositionInSceneWindow(self->GetName(), position, 0.01f, 10.0f))
+            {
+                self->SetPosition(position);
+            }
+        });
     scene->AddEmissiveObject(sword);
-    animation->Emissives.push_back(sword);
 
     // ── Skybox ──────────────────────────────────────────────
     const uint32_t vertexCount               = 3 * 6 * 6;
@@ -299,23 +269,9 @@ static Ref<Scene> CreateScene()
         std::string(SOLUTION_DIR) + "Engine/assets/textures/skybox/Night/front.png", std::string(SOLUTION_DIR) + "Engine/assets/textures/skybox/Night/back.png",
     };
 
-    // TODO: handle skybox and debug models seperately as they're special.
-    auto skyboxModel = engine.LoadModel(cubeVertices, vertexCount, skyboxFaces);
-    auto skybox      = make_s<StaticMeshObject>("Skybox", skyboxModel);
-
+    auto skybox = make_s<StaticMeshObject>("Skybox", engine.LoadModel(cubeVertices, vertexCount, skyboxFaces));
     skybox->SetMaterial(engine.GetSkyboxMaterial());
     scene->SetSkybox(skybox);
-
-    // ── Debug Cube ──────────────────────────────────────────
-    auto cubeModel = engine.LoadModel(cubeVertices, vertexCount);
-    auto debugCube = make_s<StaticMeshObject>("Light Cube", cubeModel);
-
-    debugCube->SetPosition(glm::vec3(-0.3f, 3.190f, -0.180f));
-    debugCube->SetScale(glm::vec3(0.05f));
-    debugCube->SetMaterial(engine.GetCubeMaterial());
-    debugCube->SetEmission(glm::vec3(4.5f, 1.0f, 1.0f), 1.0f);
-    scene->AddDebugObject(debugCube);
-    animation->RedLightCube = debugCube;
 
     // ── Red Point Light ─────────────────────────────────────
     auto redLight = make_s<LightObject>("Red Light", LightType::Point);
@@ -323,8 +279,27 @@ static Ref<Scene> CreateScene()
     redLight->SetColor(glm::vec3(1.0f, 0.0f, 0.0f));
     redLight->SetIntensity(500.0f);
     redLight->SetCastsShadow(true);
+    redLight->SetUpdateCallback(
+        [self = redLight.get()](float)
+        {
+            glm::vec3 position = self->GetPosition();
+            if (DragPositionInSceneWindow(self->GetName(), position, 0.01f, 10.0f))
+            {
+                self->SetPosition(position);
+            }
+        });
     scene->AddPointLight(redLight);
-    animation->RedLight = redLight;
+
+    // ── Debug Cube ──────────────────────────────────────────
+    // Shows where the red light is. Debug objects update after the lights, so it follows the light the same frame.
+    auto debugCube = make_s<StaticMeshObject>("Light Cube", engine.LoadModel(cubeVertices, vertexCount));
+
+    debugCube->SetPosition(redLight->GetPosition());
+    debugCube->SetScale(glm::vec3(0.05f));
+    debugCube->SetMaterial(engine.GetCubeMaterial());
+    debugCube->SetEmission(glm::vec3(4.5f, 1.0f, 1.0f), 1.0f);
+    debugCube->SetUpdateCallback([self = debugCube.get(), redLight](float) { self->SetPosition(redLight->GetPosition()); });
+    scene->AddDebugObject(debugCube);
 
     // ── Ambient Particles ───────────────────────────────────
     ParticleSpecs ambientSpecs{};
@@ -342,33 +317,26 @@ static Ref<Scene> CreateScene()
 
     scene->SetAmbientParticles(engine.CreateParticleSystem(ambientSpecs, dustTexture));
 
-    engine.SetUpdateCallback([animation](float InDeltaTime) { animation->Update(InDeltaTime); });
-
     return scene;
 }
 
-// ── Path tracer scene ───────────────────────────────────────
-// Geometry only: no raster materials, particles, skybox cube or debug meshes. In a path tracer,
-// light comes from the sky, the sun (the directional light) and emissive surfaces: here the sword
-// and a red sphere, which are real light sources that light up their surroundings.
-// Every object can be moved, rotated, rescaled and spun from the path tracer's ImGui panel.
 static Ref<Scene> CreatePathTracerScene()
 {
-    auto& engine = Engine::Get();
-    auto  scene  = make_s<Scene>();
+    auto&      engine = Engine::Get();
+    Ref<Scene> scene  = make_s<Scene>();
     scene->SetCamera(engine.GetCamera());
 
-    auto sponzaModel = engine.LoadModel(
-        std::string(SOLUTION_DIR) + "Engine/assets/models/Sponza/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-
-    auto sponza = make_s<StaticMeshObject>("Sponza", sponzaModel);
+    auto sponza = make_s<StaticMeshObject>(
+        "Sponza",
+        engine.LoadModel(
+            std::string(SOLUTION_DIR) + "Engine/assets/models/Sponza/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV));
     sponza->SetScale(glm::vec3(0.005f));
     scene->AddMeshObject(sponza);
 
-    auto helmetModel = engine.LoadModel(
-        std::string(SOLUTION_DIR) + "Engine/assets/models/MaleniaHelmet/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-
-    auto helmet = make_s<StaticMeshObject>("Helmet", helmetModel);
+    auto helmet = make_s<StaticMeshObject>(
+        "Helmet",
+        engine.LoadModel(
+            std::string(SOLUTION_DIR) + "Engine/assets/models/MaleniaHelmet/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV));
     helmet->SetPosition(glm::vec3(0.0f, 2.0f, 0.0f));
     helmet->Rotate(90, glm::vec3(0, 1, 0));
     helmet->SetScale(glm::vec3(0.7f));
@@ -376,10 +344,10 @@ static Ref<Scene> CreatePathTracerScene()
 
     // ── Emissive objects: light sources made of geometry ──
     // Same sword as the raster scene, glowing green like it does there, but lower down so it lights the atrium.
-    auto swordModel = engine.LoadModel(
-        std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV);
-
-    auto sword = make_s<StaticMeshObject>("Sword", swordModel);
+    auto sword = make_s<StaticMeshObject>(
+        "Sword",
+        engine.LoadModel(
+            std::string(SOLUTION_DIR) + "Engine/assets/models/sword/scene.gltf", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_BITANGENT | LOAD_TANGENT | LOAD_UV));
     sword->SetPosition(glm::vec3(-2.0f, 2.2f, 0.0f));
     sword->Rotate(54, glm::vec3(0, 0, 1));
     sword->Rotate(90, glm::vec3(0, 1, 0));
@@ -387,9 +355,8 @@ static Ref<Scene> CreatePathTracerScene()
     sword->SetEmission(glm::vec3(0.05f, 1.0f, 0.1f), 4.0f);
     scene->AddEmissiveObject(sword);
 
-    auto sphereModel = engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/UnitSphere/unit_sphere.obj", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_UV);
-
-    auto redSphere   = make_s<StaticMeshObject>("Red Sphere", sphereModel);
+    auto redSphere = make_s<StaticMeshObject>(
+        "Red Sphere", engine.LoadModel(std::string(SOLUTION_DIR) + "Engine/assets/models/UnitSphere/unit_sphere.obj", LOAD_VERTEX_POSITIONS | LOAD_NORMALS | LOAD_UV));
     redSphere->SetPosition(glm::vec3(2.0f, 0.5f, 0.0f));
     redSphere->SetScale(glm::vec3(0.25f));
     redSphere->SetEmission(glm::vec3(1.0f, 0.1f, 0.05f), 15.0f);
@@ -404,32 +371,12 @@ static Ref<Scene> CreatePathTracerScene()
     return scene;
 }
 
-// Usage: App.exe [-pathtracer | -pt] [-rasterizer | -rs]   (default: rasterizer)
-// In Visual Studio: Project Properties > Debugging > Command Arguments.
-static RendererType ParseRendererType(int argc, char** argv)
-{
-    RendererType type = RendererType::Rasterizer;
-    for (int i = 1; i < argc; i++)
-    {
-        const std::string arg = argv[i];
-        if (arg == "-pathtracer" || arg == "-pt")
-        {
-            type = RendererType::PathTracer;
-        }
-        else if (arg == "-rasterizer" || arg == "-rs")
-        {
-            type = RendererType::Rasterizer;
-        }
-    }
-    return type;
-}
-
 int main(int argc, char** argv)
 {
     const RendererType rendererType = ParseRendererType(argc, argv);
 
     Engine::Get().Init(rendererType);
-    Engine::Get().SetScene(rendererType == RendererType::PathTracer ? CreatePathTracerScene() : CreateScene());
+    Engine::Get().SetScene(rendererType == RendererType::PathTracer ? CreatePathTracerScene() : CreateRasterScene());
     Engine::Get().Run();
 
     return 0;

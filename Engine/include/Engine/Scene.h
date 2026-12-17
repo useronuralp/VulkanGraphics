@@ -60,7 +60,6 @@ class Scene
 
     // Per-frame
     void Update(float InDeltaTime);
-
     // Shadow casters
     std::vector<Ref<StaticMeshObject>> GetShadowCasters() const;
 
@@ -77,5 +76,5 @@ class Scene
     Ref<LightObject>      _DirectionalLight = nullptr;
     Ref<StaticMeshObject> _Skybox           = nullptr;
 
-    bool _HasSkybox                         = false;
+    bool _HasSkybox                            = false;
 };

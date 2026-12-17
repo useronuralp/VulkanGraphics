@@ -38,11 +38,6 @@ void Engine::SetScene(const Ref<Scene>& InScene)
     _Internal->_Renderer->SetScene(InScene);
 }
 
-void Engine::SetUpdateCallback(UpdateCallback InCallback)
-{
-    _Internal->_UpdateCallback = std::move(InCallback);
-}
-
 Ref<Model> Engine::LoadModel(const float* InVertices, uint32_t InVertexCount, const std::vector<std::string>& InFaces)
 {
     return make_s<Model>(InVertices, InVertexCount, make_s<Image>(InFaces, VK_FORMAT_R8G8B8A8_SRGB));

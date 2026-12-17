@@ -35,9 +35,22 @@ void SceneObject::Rotate(float InAngleDeg, const glm::vec3& InAxis)
     MarkDirty();
 }
 
+void SceneObject::Update(float InDeltaTime)
+{
+    if (_UpdateCallback)
+    {
+        _UpdateCallback(InDeltaTime);
+    }
+}
+
 void SceneObject::SetCastsShadow(bool InCasts)
 {
     _CastsShadow = InCasts;
+}
+
+void SceneObject::SetUpdateCallback(std::function<void(float)> InCallback)
+{
+    _UpdateCallback = std::move(InCallback);
 }
 
 bool SceneObject::GetCastsShadow() const

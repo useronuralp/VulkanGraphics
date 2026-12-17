@@ -12,12 +12,17 @@
 
 #include <vulkan/vulkan.h>
 
-FrameSync GFrameSync;
-
 VulkanContext& EngineInternal::GetContext()
 {
     ENSURE(Engine::Get()._Internal->_Context, "Invalid context");
     return *Engine::Get()._Internal->_Context;
+}
+
+FrameSync& EngineInternal::GetFrameSync()
+{
+    // Created one time and reused for the lifetime of the engine. This is a singleton, so it is safe to return a reference to it.
+    static FrameSync sFrameSync;
+    return sFrameSync;
 }
 
 VulkanForwardRenderer* EngineInternal::TryGetRasterizer() const
@@ -117,7 +122,7 @@ void EngineInternal::Init(RendererType InRendererType)
     // TODO: Move out of renderer into UI layer.
     _Renderer->InitImGui();
 
-    CreateSynchronizationPrimitives(); // TODO redo
+    SetupFrameSync(); // TODO redo
 }
 
 void EngineInternal::Run()
@@ -130,27 +135,23 @@ void EngineInternal::Run()
 
         if (NOT _Renderer->BeginFrame())
         {
-            CreateSynchronizationPrimitives(); // TODO redo
+            SetupFrameSync(); // TODO redo
             continue;
         }
 
         _Renderer->RenderImGui();
-        if (_UpdateCallback)
-        {
-            _UpdateCallback(deltaTime);
-        }
-        _Renderer->RenderFrame(deltaTime);
+        _Renderer->Update(deltaTime);
+        _Renderer->RenderFrame();
         _Renderer->EndFrame();
 
-        GFrameSync.CurrentBufferIndex = ++GFrameSync.CurrentBufferIndex % GFrameSync.ConcurrentAllowedFrameCount;
+        auto& sFrameSync = EngineInternal::GetFrameSync();
+        sFrameSync.CurrentBufferIndex = ++sFrameSync.CurrentBufferIndex % sFrameSync.ConcurrentAllowedFrameCount;
     }
 }
+
 EngineInternal::~EngineInternal()
 {
     // Order matters here
-    // The app's callback usually holds scene objects, which own GPU resources: let go of them while the device exists.
-    _UpdateCallback = nullptr;
-
     if (_Renderer)
     {
         _Renderer->Cleanup();
@@ -175,23 +176,24 @@ EngineInternal::~EngineInternal()
     }
 }
 
-void EngineInternal::CreateSynchronizationPrimitives()
+void EngineInternal::SetupFrameSync()
 {
     auto device     = _Context->GetDevice()->GetVKDevice();
     auto imageCount = _Swapchain->GetImageCount();
+    auto& sFrameSync = GetFrameSync();
 
     // Cleanup
-    for (int i = 0; i < GFrameSync.AcquireFinishedSemaphores.size(); i++)
+    for (int i = 0; i < sFrameSync.AcquireFinishedSemaphores.size(); i++)
     {
-        vkDestroySemaphore(device, GFrameSync.AcquireFinishedSemaphores[i], nullptr);
+        vkDestroySemaphore(device, sFrameSync.AcquireFinishedSemaphores[i], nullptr);
     }
-    for (int i = 0; i < GFrameSync.InFlightFences.size(); i++)
+    for (int i = 0; i < sFrameSync.InFlightFences.size(); i++)
     {
-        vkDestroyFence(device, GFrameSync.InFlightFences[i], nullptr);
+        vkDestroyFence(device, sFrameSync.InFlightFences[i], nullptr);
     }
-    for (int i = 0; i < GFrameSync.RenderingCompleteSemaphores.size(); i++)
+    for (int i = 0; i < sFrameSync.RenderingCompleteSemaphores.size(); i++)
     {
-        vkDestroySemaphore(device, GFrameSync.RenderingCompleteSemaphores[i], nullptr);
+        vkDestroySemaphore(device, sFrameSync.RenderingCompleteSemaphores[i], nullptr);
     }
 
     VkFenceCreateInfo fenceCreateInfo = {};
@@ -201,21 +203,21 @@ void EngineInternal::CreateSynchronizationPrimitives()
     VkSemaphoreCreateInfo semaphoreInfo{};
     semaphoreInfo.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
 
-    GFrameSync.RenderingCompleteSemaphores.resize(imageCount);
-    GFrameSync.AcquireFinishedSemaphores.resize(GFrameSync.ConcurrentAllowedFrameCount);
-    GFrameSync.InFlightFences.resize(GFrameSync.ConcurrentAllowedFrameCount);
+    sFrameSync.RenderingCompleteSemaphores.resize(imageCount);
+    sFrameSync.AcquireFinishedSemaphores.resize(sFrameSync.ConcurrentAllowedFrameCount);
+    sFrameSync.InFlightFences.resize(sFrameSync.ConcurrentAllowedFrameCount);
 
     for (int i = 0; i < imageCount; i++)
     {
         ENSURE(
-            vkCreateSemaphore(device, &semaphoreInfo, nullptr, &GFrameSync.RenderingCompleteSemaphores[i]) == VK_SUCCESS,
+            vkCreateSemaphore(device, &semaphoreInfo, nullptr, &sFrameSync.RenderingCompleteSemaphores[i]) == VK_SUCCESS,
             "Failed to create rendering complete semaphore.");
     }
 
-    for (int i = 0; i < GFrameSync.ConcurrentAllowedFrameCount; i++)
+    for (int i = 0; i < sFrameSync.ConcurrentAllowedFrameCount; i++)
     {
-        ENSURE(vkCreateFence(device, &fenceCreateInfo, nullptr, &GFrameSync.InFlightFences[i]) == VK_SUCCESS, "Failed to create is rendering fence.");
-        ENSURE(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &GFrameSync.AcquireFinishedSemaphores[i]) == VK_SUCCESS, "Failed to create image available semaphore.");
+        ENSURE(vkCreateFence(device, &fenceCreateInfo, nullptr, &sFrameSync.InFlightFences[i]) == VK_SUCCESS, "Failed to create is rendering fence.");
+        ENSURE(vkCreateSemaphore(device, &semaphoreInfo, nullptr, &sFrameSync.AcquireFinishedSemaphores[i]) == VK_SUCCESS, "Failed to create image available semaphore.");
     }
 }
 

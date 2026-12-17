@@ -1,5 +1,3 @@
-#include "PathTracer.h"
-
 #include "AccelerationStructure.h"
 #include "Buffer.h"
 #include "Camera.h"
@@ -15,6 +13,7 @@
 #include "LightObject.h"
 #include "Mesh.h"
 #include "Model.h"
+#include "PathTracer.h"
 #include "PathTracerBloom.h"
 #include "PhysicalDevice.h"
 #include "Pipeline.h"
@@ -30,8 +29,6 @@
 #include <cmath>
 #include <imgui_impl_vulkan.h>
 #include <unordered_map>
-
-extern FrameSync GFrameSync;
 
 namespace
 {
@@ -76,12 +73,12 @@ bool IsSRGBFormat(VkFormat InFormat)
 {
     switch (InFormat)
     {
-        case VK_FORMAT_R8G8B8A8_SRGB:
-        case VK_FORMAT_B8G8R8A8_SRGB:
-        case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
-            return true;
-        default:
-            return false;
+    case VK_FORMAT_R8G8B8A8_SRGB:
+    case VK_FORMAT_B8G8R8A8_SRGB:
+    case VK_FORMAT_A8B8G8R8_SRGB_PACK32:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -92,7 +89,7 @@ VkDescriptorSet AllocateDescriptorSet(VkDevice InDevice, const DescriptorPool& I
     allocInfo.descriptorSetCount = 1;
     allocInfo.pSetLayouts        = &InLayout.GetDescriptorLayout();
 
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    VkDescriptorSet set          = VK_NULL_HANDLE;
     ENSURE(vkAllocateDescriptorSets(InDevice, &allocInfo, &set) == VK_SUCCESS, "Failed to allocate a path tracer descriptor set.");
     return set;
 }
@@ -125,8 +122,7 @@ VkTransformMatrixKHR ToVkTransform(const glm::mat4& InMatrix)
 }
 } // namespace
 
-VulkanPathTracer::VulkanPathTracer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera)
-    : VulkanRendererBase(InContext, InSwapchain, InCamera)
+VulkanPathTracer::VulkanPathTracer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera) : VulkanRendererBase(InContext, InSwapchain, InCamera)
 {
 }
 
@@ -151,7 +147,7 @@ void VulkanPathTracer::Init()
         std::vector<VkDescriptorPoolSize>{
             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 }, // output image (in both sets) + emission image
             { VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1 },
-            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },                              // geometry table
+            { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 }, // geometry table
             { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxSceneTextures + 1 }, // material textures + bloom result
         });
 
@@ -225,7 +221,7 @@ void VulkanPathTracer::BuildAccelerationStructures()
     {
         const Model* model = traced.Object->GetModel().get();
 
-        auto built = builtModels.find(model);
+        auto built         = builtModels.find(model);
         if (built == builtModels.end())
         {
             const uint32_t firstRecord = static_cast<uint32_t>(records.size());
@@ -259,7 +255,7 @@ void VulkanPathTracer::BuildAccelerationStructures()
 
     // Which objects are lights, and how their triangles should be weighted (see EmissiveLights::LightKind).
     // Emissive objects get a light table even while their strength is 0, so ImGui can turn them on later.
-    std::vector<Ref<StaticMeshObject>>    objects;
+    std::vector<Ref<StaticMeshObject>>     objects;
     std::vector<EmissiveLights::LightKind> kinds;
     for (size_t i = 0; i < _TracedObjects.size(); i++)
     {
@@ -376,7 +372,8 @@ void VulkanPathTracer::CreateTextureSampler()
     samplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_REPEAT;
     samplerInfo.minLod       = 0.0f;
     samplerInfo.maxLod       = VK_LOD_CLAMP_NONE;
-    ENSURE(vkCreateSampler(_Context.GetDevice()->GetVKDevice(), &samplerInfo, nullptr, &_TextureSampler) == VK_SUCCESS, "Failed to create the path tracer texture sampler.");
+    ENSURE(
+        vkCreateSampler(_Context.GetDevice()->GetVKDevice(), &samplerInfo, nullptr, &_TextureSampler) == VK_SUCCESS, "Failed to create the path tracer texture sampler.");
 }
 
 void VulkanPathTracer::CreateDescriptorSets()
@@ -403,9 +400,9 @@ void VulkanPathTracer::CreateDescriptorSets()
         { 4, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_RAYGEN_BIT_KHR },
     });
 
-    const VkDevice device = _Context.GetDevice()->GetVKDevice();
-    _OutputSet            = AllocateDescriptorSet(device, *_DescriptorPool, *_OutputSetLayout);
-    _SceneSet             = AllocateDescriptorSet(device, *_DescriptorPool, *_SceneSetLayout);
+    const VkDevice device                  = _Context.GetDevice()->GetVKDevice();
+    _OutputSet                             = AllocateDescriptorSet(device, *_DescriptorPool, *_OutputSetLayout);
+    _SceneSet                              = AllocateDescriptorSet(device, *_DescriptorPool, *_SceneSetLayout);
 }
 
 void VulkanPathTracer::CreateTracePasses()
@@ -523,32 +520,21 @@ bool VulkanPathTracer::HasCameraMoved()
     return moved;
 }
 
-void VulkanPathTracer::RenderFrame(float InDeltaTime)
+void VulkanPathTracer::RenderFrame()
 {
-    _DeltaTime           = InDeltaTime;
-    const uint32_t frame = GFrameSync.CurrentBufferIndex;
-    VkCommandBuffer cmd  = _CmdBuffers[frame];
+    if (NOT ENSURE_CHECK(_Scene, "Scene wasn't valid, create a scene first to start rendering."))
+    {
+        return;
+    }
 
-    // Anything that changes what the camera sees restarts the average: the camera, or an object moving or
-    // changing emission. (While something keeps moving, e.g. spinning, every frame is a fresh 1-sample image.)
-    if (HasCameraMoved())
-    {
-        ResetAccumulation();
-    }
-    if (UpdateObjects(InDeltaTime))
-    {
-        ResetAccumulation();
-    }
-    if (_Lights)
-    {
-        _Lights->Update(frame); // this frame's copy of the light tables, before recording reads their addresses
-    }
+    const uint32_t  curBufferIndex = EngineInternal::GetFrameSync().CurrentBufferIndex;
+    VkCommandBuffer cmd            = _CmdBuffers[curBufferIndex];
 
     CommandBuffer::BeginRecording(cmd);
 
     if (_TLAS && _TLASDirty)
     {
-        _TLAS->RecordBuild(cmd, frame, MakeInstances());
+        _TLAS->RecordBuild(cmd, curBufferIndex, MakeInstances());
         _TLASDirty = false;
     }
 
@@ -571,7 +557,32 @@ void VulkanPathTracer::RenderFrame(float InDeltaTime)
     CommandBuffer::EndRecording(cmd);
 
     _AccumulatedFrames++;
-    _FrameIndex++;
+}
+
+void VulkanPathTracer::Update(float InDeltaTime)
+{
+    if (NOT ENSURE_CHECK(_Scene, "Scene wasn't valid, create a scene first to start rendering."))
+    {
+        return;
+    }
+
+    // The scene's own update first (particles, object callbacks): UpdateObjects below then sees what they moved.
+    VulkanRendererBase::Update(InDeltaTime);
+
+    // Anything that changes what the camera sees restarts the average: the camera, or an object moving or
+    // changing emission. (While something keeps moving, e.g. spinning, every frame is a fresh 1-sample image.)
+    if (HasCameraMoved())
+    {
+        ResetAccumulation();
+    }
+    if (UpdateObjects(InDeltaTime))
+    {
+        ResetAccumulation();
+    }
+    if (_Lights)
+    {
+        _Lights->Update(EngineInternal::GetFrameSync().CurrentBufferIndex); // this frame's copy of the light tables, before recording reads their addresses
+    }
 }
 
 void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
@@ -613,7 +624,7 @@ void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
     params.TanHalfFov       = { tanHalfFovY * aspect, tanHalfFovY };
 
     // ── Accumulation state ──
-    params.FrameIndex  = _FrameIndex;
+    params.FrameIndex  = _FrameCount;
     params.SampleCount = _AccumulatedFrames;
     params.MaxBounces  = static_cast<uint32_t>(_MaxBounces);
     params.ViewMode    = static_cast<uint32_t>(_ViewMode);
@@ -633,11 +644,11 @@ void VulkanPathTracer::RecordTracePass(VkCommandBuffer InCmd)
     // ── Emitters: this frame's light tables ──
     if (_Lights)
     {
-        const uint32_t frame         = GFrameSync.CurrentBufferIndex;
-        params.InstanceRecords       = _Lights->GetInstanceRecords(frame);
-        params.EmissiveInstances     = _Lights->GetEmissiveInstances(frame);
-        params.EmissiveTriangles     = _Lights->GetEmissiveTriangles();
-        params.EmissiveInstanceCount = _Lights->GetActiveLightCount();
+        const uint32_t curBufferIndex = EngineInternal::GetFrameSync().CurrentBufferIndex;
+        params.InstanceRecords        = _Lights->GetInstanceRecords(curBufferIndex);
+        params.EmissiveInstances      = _Lights->GetEmissiveInstances(curBufferIndex);
+        params.EmissiveTriangles      = _Lights->GetEmissiveTriangles();
+        params.EmissiveInstanceCount  = _Lights->GetActiveLightCount();
     }
 
     if (_ViewMode == ViewMode::CornellReference)
@@ -668,8 +679,7 @@ void VulkanPathTracer::RecordDisplayPass(VkCommandBuffer InCmd)
     vkCmdSetViewport(InCmd, 0, 1, &_DynamicViewport);
     vkCmdSetScissor(InCmd, 0, 1, &_DynamicScissor);
     vkCmdBindDescriptorSets(InCmd, VK_PIPELINE_BIND_POINT_GRAPHICS, _DisplayPipeline->GetPipelineLayout(), 0, 1, &_OutputSet, 0, nullptr);
-    CommandBuffer::PushConstants(
-        InCmd, _DisplayPipeline->GetPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(DisplayPushConstants), &_DisplayParams);
+    CommandBuffer::PushConstants(InCmd, _DisplayPipeline->GetPipelineLayout(), VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(DisplayPushConstants), &_DisplayParams);
     vkCmdDraw(InCmd, 3, 1, 0, 0); // fullscreen triangle, positions generated from gl_VertexIndex
 
     // ImGui runs mid-recording, so it only changes CPU-side state (settings, object transforms). Those take effect
@@ -757,13 +767,8 @@ void VulkanPathTracer::DrawImGuiPanel()
         // Index = ViewMode value.
         int         view    = static_cast<int>(_ViewMode);
         const char* views[] = {
-            "Cornell box (compute reference)",
-            "Scene: path traced",
-            "Scene: base colour",
-            "Scene: shading normals",
-            "Scene: geometric normals",
-            "Scene: roughness (G) / metallic (B)",
-            "Scene: mesh IDs",
+            "Cornell box (compute reference)",     "Scene: path traced", "Scene: base colour", "Scene: shading normals", "Scene: geometric normals",
+            "Scene: roughness (G) / metallic (B)", "Scene: mesh IDs",
         };
         if (ImGui::Combo("View", &view, views, IM_ARRAYSIZE(views)))
         {

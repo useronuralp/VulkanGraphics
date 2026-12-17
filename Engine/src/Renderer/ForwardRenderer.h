@@ -25,7 +25,7 @@ struct ParticleSpecs;
 //   shadows -> clouds -> HDR scene -> bloom -> depth of field (if on) -> composite + ImGui (swapchain)
 //
 // The passes (Renderer/Raster/) own their GPU resources; this class owns the passes and connects their outputs.
-// What the scene does each frame (animation, gameplay, object UI) is the app's job: see Engine::SetUpdateCallback.
+// What the scene does each frame (animation, gameplay, object UI) is the app's job: see SceneObject::SetUpdateCallback.
 // -------------------------------------------------------------------------------------------------
 class VulkanForwardRenderer : public VulkanRendererBase
 {
@@ -40,7 +40,8 @@ class VulkanForwardRenderer : public VulkanRendererBase
 
     // RendererInterface overrides
     void Init() override;
-    void RenderFrame(float InDeltaTime) override;
+    void RenderFrame() override;
+    void Update(float InDeltaTime) override;
     void Cleanup() override;
     void SetScene(const Ref<Scene>& InScene) override;
     //  ~RendererInterface overrides
@@ -62,7 +63,7 @@ class VulkanForwardRenderer : public VulkanRendererBase
     void ConnectPostProcessing();
     void DrawSettingsPanel();
     void UpdateFrameUniforms(uint32_t InFrame);
-    void BuildGraph(uint32_t InFrame);
+    void BuildRenderGraph(uint32_t InFrame);
 
     // Shared by the passes' descriptor sets and the particle systems'.
     Ref<DescriptorPool> _DescriptorPool;
@@ -77,9 +78,8 @@ class VulkanForwardRenderer : public VulkanRendererBase
     Unique<DepthOfFieldPass> _DepthOfField;
     Unique<CompositePass>    _Composite;
 
-    Unique<RenderGraph> _Graph;
-    bool                _GraphCompiled = false; // the graph is sorted (and its order printed) on the first frame only
+    Unique<RenderGraph> _RenderGraph;
+    bool                _RenderGraphCompiled = false; // the graph is sorted (and its order printed) on the first frame only
 
     std::chrono::steady_clock::time_point _StartTime; // the clouds animate with the time since
-    int                                   _FrameCount = 0;
 };

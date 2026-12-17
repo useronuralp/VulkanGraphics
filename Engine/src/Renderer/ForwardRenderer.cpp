@@ -1,10 +1,9 @@
-#include "ForwardRenderer.h"
-
 #include "Camera.h"
 #include "CommandBuffer.h"
 #include "DescriptorSet.h"
 #include "Device.h"
 #include "EngineInternal.h"
+#include "ForwardRenderer.h"
 #include "Framebuffer.h"
 #include "Image.h"
 #include "LightObject.h"
@@ -25,8 +24,6 @@
 #include <Curl.h>
 #include <imgui.h>
 
-extern FrameSync GFrameSync;
-
 VulkanForwardRenderer::VulkanForwardRenderer(VulkanContext& InContext, Ref<Swapchain> InSwapchain, Ref<Camera> InCamera)
     : VulkanRendererBase(InContext, InSwapchain, InCamera)
 {
@@ -36,8 +33,8 @@ VulkanForwardRenderer::~VulkanForwardRenderer() = default;
 
 void VulkanForwardRenderer::Init()
 {
-    _Graph     = make_u<RenderGraph>(_Context);
-    _StartTime = std::chrono::steady_clock::now();
+    _RenderGraph = make_u<RenderGraph>(_Context);
+    _StartTime   = std::chrono::steady_clock::now();
 
     CreateSwapchainRenderPass();
     CreateSwapchainFramebuffers();
@@ -53,10 +50,10 @@ void VulkanForwardRenderer::Init()
 
     _FrameUniforms = make_u<FrameUniformBuffer>(_Context, sizeof(GlobalUniforms));
 
-    _ShadowPass = make_u<ShadowPass>(_Context, *_DescriptorPool, *_FrameUniforms);
-    _ScenePass  = make_u<ForwardScenePass>(_Context, _DescriptorPool, *_FrameUniforms, *_ShadowPass);
+    _ShadowPass    = make_u<ShadowPass>(_Context, *_DescriptorPool, *_FrameUniforms);
+    _ScenePass     = make_u<ForwardScenePass>(_Context, _DescriptorPool, *_FrameUniforms, *_ShadowPass);
 
-    _CloudPass = make_s<CloudPass>();
+    _CloudPass     = make_s<CloudPass>();
     _CloudPass->Create(_Context.GetDevice()->GetVKDevice(), _Context.GetSurface()->GetVKExtent(), _DescriptorPool->GetDescriptorPool());
 
     _DepthOfField = make_u<DepthOfFieldPass>(_Context, *_DescriptorPool);
@@ -97,39 +94,47 @@ void VulkanForwardRenderer::SetScene(const Ref<Scene>& InScene)
     _ScenePass->SetScene(*_Scene);
 }
 
-void VulkanForwardRenderer::RenderFrame(const float InDeltaTime)
+void VulkanForwardRenderer::RenderFrame()
 {
     if (NOT ENSURE_CHECK(_Scene, "Scene wasn't valid, create a scene first to start rendering."))
     {
         return;
     }
 
-    _DeltaTime            = InDeltaTime;
-    const uint32_t  frame = GFrameSync.CurrentBufferIndex;
-    VkCommandBuffer cmd   = _CmdBuffers[frame];
-    _FrameCount++;
-
-    // Before recording: the settings decide which passes run, and switching what the composite pass shows waits for
-    // the GPU (it rewrites a descriptor set the frames in flight are using).
-    DrawSettingsPanel();
-    _Composite->SetSource(_DepthOfField->IsEnabled() ? _DepthOfField->GetOutput() : _BloomPass->GetPostProcessedImage());
-
-    _Scene->Update(_DeltaTime); // particles
-    UpdateFrameUniforms(frame);
+    const uint32_t  curBufferIndex = EngineInternal::GetFrameSync().CurrentBufferIndex;
+    VkCommandBuffer cmd            = _CmdBuffers[curBufferIndex];
 
     CommandBuffer::BeginRecording(cmd);
 
-    BuildGraph(frame);
-    if (NOT _GraphCompiled)
+    BuildRenderGraph(curBufferIndex);
+    if (NOT _RenderGraphCompiled)
     {
-        _Graph->DebugPrint();
-        _Graph->Compile();
-        _GraphCompiled = true;
+        _RenderGraph->DebugPrint();
+        _RenderGraph->Compile();
+        _RenderGraphCompiled = true;
     }
-    _Graph->Execute(cmd);
+    _RenderGraph->Execute(cmd);
 
     CommandBuffer::EndRecording(cmd);
-    _Graph->Clear();
+    _RenderGraph->Clear();
+}
+
+void VulkanForwardRenderer::Update(float InDeltaTime)
+{
+    if (NOT ENSURE_CHECK(_Scene, "Scene wasn't valid, create a scene first to start rendering."))
+    {
+        return;
+    }
+
+    VulkanRendererBase::Update(InDeltaTime); // the scene's own update: particles, object callbacks
+
+    // Before the uniforms: the settings decide what they say (point shadows on/off) and which passes RenderFrame
+    // records. Switching what the composite pass shows waits for the GPU (it rewrites a descriptor set the frames in
+    // flight are using).
+    DrawSettingsPanel();
+    _Composite->SetSource(_DepthOfField->IsEnabled() ? _DepthOfField->GetOutput() : _BloomPass->GetPostProcessedImage());
+
+    UpdateFrameUniforms(EngineInternal::GetFrameSync().CurrentBufferIndex);
 }
 
 void VulkanForwardRenderer::DrawSettingsPanel()
@@ -143,11 +148,11 @@ void VulkanForwardRenderer::DrawSettingsPanel()
 
 void VulkanForwardRenderer::UpdateFrameUniforms(uint32_t InFrame)
 {
-    const VkExtent2D extent     = _Context.GetSurface()->GetVKExtent();
-    _Uniforms.viewMatrix        = _Camera->GetViewMatrix();
-    _Uniforms.projMatrix        = _Camera->GetProjectionMatrix();
-    _Uniforms.cameraPosition    = glm::vec4(_Camera->GetPosition(), 1.0f);
-    _Uniforms.viewportDimension = glm::vec4(static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 0.0f);
+    const VkExtent2D extent             = _Context.GetSurface()->GetVKExtent();
+    _Uniforms.viewMatrix                = _Camera->GetViewMatrix();
+    _Uniforms.projMatrix                = _Camera->GetProjectionMatrix();
+    _Uniforms.cameraPosition            = glm::vec4(_Camera->GetPosition(), 1.0f);
+    _Uniforms.viewportDimension         = glm::vec4(static_cast<float>(extent.width), static_cast<float>(extent.height), 0.0f, 0.0f);
 
     const Ref<LightObject> sun          = _Scene->GetDirectionalLight();
     _Uniforms.dirLightPos               = glm::vec4(sun->GetPosition(), 1.0f);
@@ -169,17 +174,18 @@ void VulkanForwardRenderer::UpdateFrameUniforms(uint32_t InFrame)
     _FrameUniforms->Upload(InFrame, &_Uniforms);
 }
 
-void VulkanForwardRenderer::BuildGraph(uint32_t InFrame)
+void VulkanForwardRenderer::BuildRenderGraph(uint32_t InFrame)
 {
-    const uint32_t   uniformOffset = _FrameUniforms->GetDynamicOffset(InFrame);
-    const VkExtent2D extent        = _Context.GetSurface()->GetVKExtent();
+    const uint32_t   uniformOffset    = _FrameUniforms->GetDynamicOffset(InFrame);
+    const VkExtent2D extent           = _Context.GetSurface()->GetVKExtent();
 
-    const ShadowPass::Outputs shadows = _ShadowPass->AddToGraph(*_Graph, *_Scene, uniformOffset);
+    const ShadowPass::Outputs shadows = _ShadowPass->AddToGraph(*_RenderGraph, *_Scene, uniformOffset);
 
     // Clouds (compute). Bloom composites them over the scene.
-    RGResource* cloudColor = _Graph->CreateTexture("CloudOutColorImage", _CloudPass->GetOutputColorImage(), VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height, false);
-    RGResource* cloudTransmittance =
-        _Graph->CreateTexture("CloudOutTransmittanceImage", _CloudPass->GetOutputTransmittanceImage(), VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height, false);
+    RGResource* cloudColor =
+        _RenderGraph->CreateTexture("CloudOutColorImage", _CloudPass->GetOutputColorImage(), VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height, false);
+    RGResource* cloudTransmittance = _RenderGraph->CreateTexture(
+        "CloudOutTransmittanceImage", _CloudPass->GetOutputTransmittanceImage(), VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height, false);
 
     CloudPass::PushConstants clouds{};
     clouds.invViewProj = glm::inverse(_Uniforms.projMatrix * _Uniforms.viewMatrix);
@@ -187,7 +193,7 @@ void VulkanForwardRenderer::BuildGraph(uint32_t InFrame)
     clouds.lightDir    = glm::normalize(-glm::vec3(_Uniforms.dirLightPos));
     clouds.time        = std::chrono::duration<float>(std::chrono::steady_clock::now() - _StartTime).count();
     clouds.frameCount  = _FrameCount;
-    _Graph->AddPass(
+    _RenderGraph->AddPass(
         "Cloud Pass",
         [&](RGPass& pass)
         {
@@ -195,11 +201,11 @@ void VulkanForwardRenderer::BuildGraph(uint32_t InFrame)
             pass.RecordFunc = [this, clouds](VkCommandBuffer cmd) { _CloudPass->Record(cmd, clouds); };
         });
 
-    const ForwardScenePass::Outputs scene = _ScenePass->AddToGraph(*_Graph, *_Scene, uniformOffset, _Uniforms.viewMatrix, shadows);
+    const ForwardScenePass::Outputs scene = _ScenePass->AddToGraph(*_RenderGraph, *_Scene, uniformOffset, _Uniforms.viewMatrix, shadows);
 
     RGResource* bloomOutput =
-        _Graph->CreateTexture("bloom output", _BloomPass->GetPostProcessedImage()->GetVKImage(), VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height, true);
-    _Graph->AddPass(
+        _RenderGraph->CreateTexture("bloom output", _BloomPass->GetPostProcessedImage()->GetVKImage(), VK_FORMAT_R16G16B16A16_SFLOAT, extent.width, extent.height, true);
+    _RenderGraph->AddPass(
         "Bloom",
         [&](RGPass& pass)
         {
@@ -212,12 +218,12 @@ void VulkanForwardRenderer::BuildGraph(uint32_t InFrame)
     RGResource* finalImage = bloomOutput;
     if (_DepthOfField->IsEnabled())
     {
-        finalImage = _DepthOfField->AddToGraph(*_Graph, bloomOutput, scene.Depth, _Camera->GetNearClip(), _Camera->GetFarClip());
+        finalImage = _DepthOfField->AddToGraph(*_RenderGraph, bloomOutput, scene.Depth, _Camera->GetNearClip(), _Camera->GetFarClip());
     }
 
-    RGResource* swapchainImage = _Graph->CreateTexture(
+    RGResource* swapchainImage = _RenderGraph->CreateTexture(
         "Swapchain Image", _Swapchain->GetImages()[_CurrentSwapchainImageIndex], _Context.GetSurface()->GetVKSurfaceFormat().format, extent.width, extent.height, true);
-    _Composite->AddToGraph(*_Graph, finalImage, swapchainImage, _SwapchainFramebuffers[_CurrentSwapchainImageIndex]);
+    _Composite->AddToGraph(*_RenderGraph, finalImage, swapchainImage, _SwapchainFramebuffers[_CurrentSwapchainImageIndex]);
 }
 
 void VulkanForwardRenderer::Cleanup()
@@ -233,7 +239,7 @@ void VulkanForwardRenderer::Cleanup()
     _ScenePass.reset();
     _ShadowPass.reset();
     _FrameUniforms.reset();
-    _Graph.reset();
+    _RenderGraph.reset();
     _DescriptorPool.reset();
 
     // Command buffers + ImGui
